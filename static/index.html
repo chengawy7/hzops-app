@@ -32,6 +32,9 @@
         <button class="mod-tab" data-module="weekly" id="tabWeekly">
           Weekly Report
         </button>
+        <button class="mod-tab" data-module="modamall" id="tabModaMall">
+          Moda Mall
+        </button>
       </nav>
     </div>
 
@@ -731,6 +734,185 @@
         </div>
       </div>
     </section>
+
+    <!-- MODULE 4: MODA MALL (LOVE MY BAG WORKSHOP) -->
+    <section id="moduleModaMall" class="hidden">
+      <section class="kpi-grid" aria-label="Moda Mall Metrics">
+        <div class="kpi-card kpi-blue">
+          <div class="kpi-top">
+            <div>
+              <div class="kpi-title">At Moda Mall</div>
+              <div class="kpi-ar">حالياً في الورشة</div>
+            </div>
+            <div class="kpi-icon icon-blue">🛠️</div>
+          </div>
+          <div class="kpi-value" id="mmKpiActive">0</div>
+          <div class="kpi-sub">Active repair items</div>
+        </div>
+
+        <div class="kpi-card kpi-orange">
+          <div class="kpi-top">
+            <div>
+              <div class="kpi-title">Awaiting Quote / Approval</div>
+              <div class="kpi-ar">بانتظار التسعيرة / الموافقة</div>
+            </div>
+            <div class="kpi-icon icon-orange">⏳</div>
+          </div>
+          <div class="kpi-value" id="mmKpiPending">0</div>
+          <div class="kpi-sub">Need pricing or approval</div>
+        </div>
+
+        <div class="kpi-card kpi-green">
+          <div class="kpi-top">
+            <div>
+              <div class="kpi-title">Approved</div>
+              <div class="kpi-ar">تمت الموافقة</div>
+            </div>
+            <div class="kpi-icon icon-green">✅</div>
+          </div>
+          <div class="kpi-value" id="mmKpiApproved">0</div>
+          <div class="kpi-sub">Approved for repair</div>
+        </div>
+
+        <div class="kpi-card kpi-indigo">
+          <div class="kpi-top">
+            <div>
+              <div class="kpi-title">Exited / Returned</div>
+              <div class="kpi-ar">طلعت من الورشة</div>
+            </div>
+            <div class="kpi-icon icon-indigo">📦</div>
+          </div>
+          <div class="kpi-value" id="mmKpiExited">0</div>
+          <div class="kpi-sub">Completed workshop exit</div>
+        </div>
+
+        <div class="kpi-card kpi-blue">
+          <div class="kpi-top">
+            <div>
+              <div class="kpi-title">Approved Quotes (BHD)</div>
+              <div class="kpi-ar">إجمالي التسعيرات المعتمدة</div>
+            </div>
+            <div class="kpi-icon icon-blue">💰</div>
+          </div>
+          <div class="kpi-value mono" id="mmKpiTotalBhd">0.000 BHD</div>
+          <div class="kpi-sub">Love My Bag workshop total</div>
+        </div>
+      </section>
+
+      <div class="card">
+        <div class="section-bar-head">
+          <h2>Moda Mall — Love My Bag Workshop <span class="muted-inline">(متابعة تصليح الجواتي مع ورشة مودا مول)</span></h2>
+        </div>
+        <input type="hidden" id="mmEditId" value="" />
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Customer Name (اسم العميل) *</label>
+            <input type="text" id="mmCustomerName" dir="auto" placeholder="مثال: علي حسين" />
+          </div>
+          <div>
+            <label class="field-label">Phone (رقم الهاتف)</label>
+            <input type="text" id="mmCustomerPhone" dir="ltr" placeholder="+973 3xxxxxxx" />
+          </div>
+          <div>
+            <label class="field-label">Order # (رقم الطلب)</label>
+            <input type="text" id="mmOrderNo" dir="ltr" placeholder="ORD-004362" />
+          </div>
+          <div>
+            <label class="field-label">Case # (رقم الحالة إن وجد)</label>
+            <input type="text" id="mmCaseNo" dir="ltr" placeholder="CASE-001" />
+          </div>
+          <div>
+            <label class="field-label">Shoe / Item Description (وصف الجوتي)</label>
+            <input type="text" id="mmItemDesc" dir="auto" placeholder="مثال: Nike Dunk Low أبيض" />
+          </div>
+          <div>
+            <label class="field-label">Issue / Repair Needed (المشكلة / التصليح المطلوب)</label>
+            <input type="text" id="mmIssue" dir="auto" placeholder="مثال: إعادة صبغ / خياطة / لصق نعل" />
+          </div>
+          <div>
+            <label class="field-label">Arrived Date (تاريخ الوصول لمودا مول)</label>
+            <input type="date" id="mmArrivedDate" />
+          </div>
+          <div>
+            <label class="field-label">Moda Mall Quote (التسعيرة — BHD)</label>
+            <input type="number" id="mmQuoteBhd" step="0.001" min="0" placeholder="0.000" />
+          </div>
+          <div>
+            <label class="field-label">Approval (الموافقة)</label>
+            <select id="mmApproval">
+              <option value="pending_quote">Pending Quote (بانتظار التسعيرة)</option>
+              <option value="pending_approval">Pending Approval (بانتظار الموافقة)</option>
+              <option value="approved">Approved (موافق عليه)</option>
+              <option value="rejected">Rejected (مرفوض)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Status (الحالة)</label>
+            <select id="mmStatus">
+              <option value="at_workshop">At Moda Mall (في الورشة)</option>
+              <option value="in_repair">In Repair (قيد التصليح)</option>
+              <option value="ready_pickup">Ready for Pickup (جاهز للاستلام)</option>
+              <option value="exited">Exited (طلع من الورشة)</option>
+              <option value="cancelled">Cancelled (ملغي)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Exited Date (تاريخ الخروج من مودا مول)</label>
+            <input type="date" id="mmExitedDate" />
+          </div>
+          <div>
+            <label class="field-label">Notes (ملاحظات)</label>
+            <input type="text" id="mmNotes" dir="auto" placeholder="أي ملاحظات عن التسعيرة أو التسليم..." />
+          </div>
+        </div>
+        <div class="form-actions-row" style="margin-top: 12px;">
+          <button id="btnMmSave" class="btn btn-primary">Save Item</button>
+          <button id="btnMmReset" class="btn btn-secondary-outline">Reset</button>
+        </div>
+      </div>
+
+      <div class="card table-card">
+        <div style="padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center;">
+          <h2 style="margin: 0; font-size: 16px;">Moda Mall Queue <span class="muted-inline">(سجل ورشة مودا مول)</span></h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <input type="text" id="mmSearch" dir="auto" placeholder="Search code, customer, phone..." style="min-width: 210px;" />
+            <select id="mmFilterStatus">
+              <option value="all">All Statuses</option>
+              <option value="active">Active (At Workshop)</option>
+              <option value="at_workshop">At Moda Mall</option>
+              <option value="in_repair">In Repair</option>
+              <option value="ready_pickup">Ready for Pickup</option>
+              <option value="exited">Exited</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <select id="mmFilterApproval">
+              <option value="all">All Approvals</option>
+              <option value="pending_quote">Pending Quote</option>
+              <option value="pending_approval">Pending Approval</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="cases-table">
+            <thead>
+              <tr>
+                <th>Code / Ref</th>
+                <th>Customer</th>
+                <th>Shoe &amp; Issue</th>
+                <th>Arrived Date</th>
+                <th>Quote (BHD)</th>
+                <th>Approval</th>
+                <th>Exited / Status</th>
+                <th style="min-width: 220px;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="mmTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- MODAL 1: CASE DETAIL + BEFORE/AFTER COMPARISON -->
@@ -1108,6 +1290,26 @@
           <button type="button" id="btnSyncApplyDaily" class="btn btn-secondary-outline" style="flex:1;">📥 Load into Daily Report</button>
           <button type="button" id="btnSyncOpenLogin" class="btn btn-ghost">🔑 Login Browser</button>
           <button type="button" id="btnCopySyncPrompt" class="btn btn-ghost">📋 Copy Prompt</button>
+        </div>
+
+        <div class="sync-card" style="margin-bottom:12px;">
+          <div class="sync-card-head">
+            <strong>WhatsApp Web Groups Bridge (24/7 Cloud — Read-Only)</strong>
+            <span id="waBridgeBadge" class="sync-badge sync-wait">Checking...</span>
+          </div>
+          <div class="sync-meta">Groups: loving my bag · shoes before · damage and lost · delivery · customer service · inquiries</div>
+          <div class="sync-stats" id="waBridgeStats">—</div>
+          <div id="waBridgeQrWrap" class="hidden" style="margin-top:10px;text-align:center;">
+            <img id="waBridgeQrImg" alt="WhatsApp Web QR" style="max-width:220px;border:1px solid var(--border);border-radius:10px;padding:6px;background:#fff;" />
+            <div class="muted-hint" style="margin-top:4px;">Scan from WhatsApp → Linked Devices → Link a device</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+            <input type="text" id="waBridgePairPhone" dir="ltr" placeholder="9733xxxxxxx" style="max-width:165px;" />
+            <button type="button" id="btnWaBridgePair" class="btn btn-sm btn-secondary-outline">Get Pairing Code</button>
+            <button type="button" id="btnWaBridgeRefresh" class="btn btn-sm btn-ghost">Refresh QR / Status</button>
+            <button type="button" id="btnWaBridgeLogout" class="btn btn-sm btn-danger-outline">Unlink Device</button>
+          </div>
+          <div id="waBridgePairResult" class="muted-hint" style="margin-top:6px;"></div>
         </div>
 
         <div class="sync-help-note">
