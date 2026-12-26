@@ -93,6 +93,7 @@ def hydrate_config_from_env() -> None:
         "TELEGRAM_BOT_TOKEN": "bot_token",
         "TELEGRAM_CHAT_ID": "chat_id",
         "TELEGRAM_BOT_USERNAME": "bot_username",
+        "TEAM_GROUP_CHAT_ID": "team_group_chat_id",
         "GEMINI_API_KEY": "gemini_api_key",
         "DASHBOARD_PASSWORD": "dashboard_password",
     }
