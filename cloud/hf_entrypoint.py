@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,6 +42,7 @@ TRACKED_DATA_FILES = (
     "pending_wa_drafts.json",
     "pending_campaigns.json",
     "telegram_config.json",
+    "wa_messages.json",
 )
 
 _STOP_EVENT = threading.Event()
@@ -136,6 +138,13 @@ def backup_changed_files_once() -> None:
                     rel = up.relative_to(DATA_DIR).as_posix()
                     candidates.append((up, rel))
 
+        wa_auth_dir = DATA_DIR / "wa_auth"
+        if wa_auth_dir.exists():
+            for wf in wa_auth_dir.rglob("*"):
+                if wf.is_file():
+                    rel = wf.relative_to(DATA_DIR).as_posix()
+                    candidates.append((wf, rel))
+
         uploaded = 0
         for local_p, remote_p in candidates:
             digest = _file_sha256(local_p)
@@ -173,6 +182,14 @@ def _backup_worker() -> None:
                     _LAST_HASHES[up.relative_to(DATA_DIR).as_posix()] = _file_sha256(up)
                 except OSError:
                     pass
+    wa_auth_dir = DATA_DIR / "wa_auth"
+    if wa_auth_dir.exists():
+        for wf in wa_auth_dir.rglob("*"):
+            if wf.is_file():
+                try:
+                    _LAST_HASHES[wf.relative_to(DATA_DIR).as_posix()] = _file_sha256(wf)
+                except OSError:
+                    pass
 
     while not _STOP_EVENT.wait(BACKUP_INTERVAL_SEC):
         backup_changed_files_once()
@@ -206,10 +223,22 @@ def main() -> None:
     web_cmd = [sys.executable, str(ROOT / "app.py"), "--host", "0.0.0.0", "--port", port, "--no-browser"]
     bot_cmd = [sys.executable, str(ROOT / "telegram_bot.py")]
 
-    procs: dict[str, subprocess.Popen[Any]] = {
-        "web": subprocess.Popen(web_cmd, cwd=str(ROOT)),
-        "bot": subprocess.Popen(bot_cmd, cwd=str(ROOT)),
+    cmds: dict[str, list[str]] = {
+        "web": web_cmd,
+        "bot": bot_cmd,
     }
+    wa_bridge_dir = ROOT / "wa_bridge"
+    wa_node = shutil.which("node")
+    if wa_node and (wa_bridge_dir / "node_modules" / "@whiskeysockets" / "baileys").exists():
+        cmds["wa_bridge"] = [wa_node, str(wa_bridge_dir / "server.mjs")]
+        print("[Cloud] Starting lightweight Baileys WhatsApp Web Bridge (port 8766)...")
+    else:
+        print("[Cloud] wa_bridge node_modules not installed — skipping bridge.")
+
+    procs: dict[str, subprocess.Popen[Any]] = {}
+    for name, cmd in cmds.items():
+        cwd = str(wa_bridge_dir) if name == "wa_bridge" else str(ROOT)
+        procs[name] = subprocess.Popen(cmd, cwd=cwd)
 
     def _shutdown(signum: int, _frame: Any) -> None:
         print(f"[HF] Signal {signum} received — shutting down & flushing backup...")
@@ -223,13 +252,14 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
-    print("[HF] 1991 Laundry Cloud Supervisor active (Web :7860 + Telegram AI Agent).")
+    print("[HF] 1991 Laundry Cloud Supervisor active (Web + Telegram AI Agent + WA Bridge).")
     while not _STOP_EVENT.is_set():
-        for name, cmd in (("web", web_cmd), ("bot", bot_cmd)):
+        for name, cmd in cmds.items():
             if procs[name].poll() is not None:
                 print(f"[HF] Process '{name}' exited with code {procs[name].returncode}; restarting in 3s...")
                 time.sleep(3)
-                procs[name] = subprocess.Popen(cmd, cwd=str(ROOT))
+                cwd = str(wa_bridge_dir) if name == "wa_bridge" else str(ROOT)
+                procs[name] = subprocess.Popen(cmd, cwd=cwd)
         time.sleep(5)
 
 
