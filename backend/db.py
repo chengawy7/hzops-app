@@ -49,6 +49,21 @@ RESOLUTION_LABELS = {
     "rejected_preexisting": "Not Laundry Fault",
 }
 
+WORKSHOP_APPROVAL_LABELS = {
+    "pending_quote": "Awaiting Quote",
+    "pending_approval": "Awaiting Approval",
+    "approved": "Approved",
+    "rejected": "Rejected",
+}
+
+WORKSHOP_STATUS_LABELS = {
+    "at_workshop": "At Moda Mall",
+    "in_repair": "In Repair",
+    "ready_pickup": "Ready for Pickup",
+    "exited": "Exited",
+    "cancelled": "Cancelled",
+}
+
 
 def format_bhd(amount: float | int | None) -> str:
     try:
@@ -165,8 +180,30 @@ def init_db(db_path: Path | None = None) -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS workshop_repairs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repair_code TEXT UNIQUE NOT NULL,
+                case_number TEXT DEFAULT '',
+                order_number TEXT DEFAULT '',
+                customer_name TEXT NOT NULL,
+                customer_phone TEXT DEFAULT '',
+                item_description TEXT DEFAULT '',
+                issue_summary TEXT DEFAULT '',
+                arrived_date TEXT NOT NULL,
+                quote_bhd REAL DEFAULT NULL,
+                approval_status TEXT NOT NULL DEFAULT 'pending_quote',
+                approved_date TEXT DEFAULT NULL,
+                exited_date TEXT DEFAULT NULL,
+                status TEXT NOT NULL DEFAULT 'at_workshop',
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_daily_report_date ON daily_reports(report_date);
             CREATE INDEX IF NOT EXISTS idx_followups_call_date ON customer_followups(call_date);
+            CREATE INDEX IF NOT EXISTS idx_workshop_status ON workshop_repairs(status);
+            CREATE INDEX IF NOT EXISTS idx_workshop_arrived ON workshop_repairs(arrived_date);
             """
         )
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_reports)").fetchall()}
@@ -1613,3 +1650,331 @@ def seed_reports_sample_if_empty(db_path: Path | None = None) -> bool:
         seeded = True
 
     return seeded
+
+
+# ---------------------------------------------------------------------------
+# Moda Mall (Love My Bag) Workshop Repairs Tracker
+# ---------------------------------------------------------------------------
+def _parse_optional_bhd(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value), 3)
+    except (TypeError, ValueError):
+        return None
+
+
+def _enrich_workshop_row(row_dict: dict[str, Any], today_date: date | None = None) -> dict[str, Any]:
+    today = today_date or date.today()
+    row = dict(row_dict)
+    q = _parse_optional_bhd(row.get("quote_bhd"))
+    row["quote_bhd"] = q
+    row["quote_bhd_formatted"] = format_bhd(q) if q is not None else "—"
+
+    approval = str(row.get("approval_status") or "pending_quote").strip()
+    if approval not in WORKSHOP_APPROVAL_LABELS:
+        approval = "pending_quote"
+    row["approval_status"] = approval
+    row["approval_label"] = WORKSHOP_APPROVAL_LABELS[approval]
+
+    st = str(row.get("status") or "at_workshop").strip()
+    if st not in WORKSHOP_STATUS_LABELS:
+        st = "at_workshop"
+    row["status"] = st
+    row["status_label"] = WORKSHOP_STATUS_LABELS[st]
+    row["is_active"] = st not in ("exited", "cancelled")
+
+    arrived_dt = _parse_iso_date(row.get("arrived_date"), today)
+    exited_raw = str(row.get("exited_date") or "").strip()
+    end_dt = _parse_iso_date(exited_raw, today) if exited_raw else today
+    row["days_at_workshop"] = max(0, (end_dt - arrived_dt).days)
+    row["exited_date"] = exited_raw or None
+    return row
+
+
+def _next_workshop_code(conn: sqlite3.Connection) -> str:
+    rows = conn.execute("SELECT repair_code FROM workshop_repairs").fetchall()
+    max_num = 0
+    for r in rows:
+        code = str(r["repair_code"] or "")
+        if code.upper().startswith("MM-"):
+            tail = code[3:]
+            if tail.isdigit():
+                max_num = max(max_num, int(tail))
+    return f"MM-{max_num + 1:03d}"
+
+
+def create_workshop_repair(data: dict[str, Any], db_path: Path | None = None) -> dict[str, Any]:
+    init_db(db_path)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today_iso = date.today().isoformat()
+
+    customer_name = str(data.get("customer_name") or "").strip()
+    if not customer_name:
+        raise ValueError("Customer name is required.")
+
+    arrived_date = _parse_iso_date(data.get("arrived_date"), date.today()).isoformat()
+    quote_bhd = _parse_optional_bhd(data.get("quote_bhd"))
+
+    explicit_approval = str(data.get("approval_status") or "").strip()
+    if explicit_approval and explicit_approval in WORKSHOP_APPROVAL_LABELS:
+        approval_status = explicit_approval
+    elif quote_bhd is not None:
+        approval_status = "pending_approval"
+    else:
+        approval_status = "pending_quote"
+
+    approved_date = str(data.get("approved_date") or "").strip() or None
+    if approval_status == "approved" and not approved_date:
+        approved_date = today_iso
+
+    exited_date = str(data.get("exited_date") or "").strip() or None
+    explicit_status = str(data.get("status") or "").strip()
+    if explicit_status and explicit_status in WORKSHOP_STATUS_LABELS:
+        status = explicit_status
+    elif exited_date:
+        status = "exited"
+    else:
+        status = "at_workshop"
+
+    with get_connection(db_path) as conn:
+        repair_code = _next_workshop_code(conn)
+        cur = conn.execute(
+            """
+            INSERT INTO workshop_repairs (
+                repair_code, case_number, order_number, customer_name, customer_phone,
+                item_description, issue_summary, arrived_date, quote_bhd,
+                approval_status, approved_date, exited_date, status, notes,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                repair_code,
+                str(data.get("case_number") or "").strip(),
+                str(data.get("order_number") or "").strip(),
+                customer_name,
+                str(data.get("customer_phone") or "").strip(),
+                str(data.get("item_description") or "").strip(),
+                str(data.get("issue_summary") or "").strip(),
+                arrived_date,
+                quote_bhd,
+                approval_status,
+                approved_date,
+                exited_date,
+                status,
+                str(data.get("notes") or "").strip(),
+                now_str,
+                now_str,
+            ),
+        )
+        row = conn.execute("SELECT * FROM workshop_repairs WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _enrich_workshop_row(dict(row))
+
+
+def get_workshop_repair(ref: int | str, db_path: Path | None = None) -> dict[str, Any] | None:
+    init_db(db_path)
+    sref = str(ref or "").strip()
+    if not sref:
+        return None
+    with get_connection(db_path) as conn:
+        if sref.isdigit():
+            row = conn.execute("SELECT * FROM workshop_repairs WHERE id = ?", (int(sref),)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM workshop_repairs WHERE UPPER(repair_code) = UPPER(?)",
+                (sref,),
+            ).fetchone()
+    return _enrich_workshop_row(dict(row)) if row else None
+
+
+def list_workshop_repairs(
+    filters: dict[str, Any] | None = None,
+    db_path: Path | None = None,
+    today_date: date | None = None,
+) -> dict[str, Any]:
+    init_db(db_path)
+    filters = filters or {}
+    today = today_date or date.today()
+    with get_connection(db_path) as conn:
+        all_rows = conn.execute("SELECT * FROM workshop_repairs ORDER BY id DESC").fetchall()
+
+    enriched = [_enrich_workshop_row(dict(r), today_date=today) for r in all_rows]
+
+    status_filter = str(filters.get("status") or "all").strip().lower()
+    approval_filter = str(filters.get("approval_status") or "all").strip().lower()
+    search = str(filters.get("search") or "").strip().lower()
+
+    filtered: list[dict[str, Any]] = []
+    for item in enriched:
+        if status_filter == "active" and not item["is_active"]:
+            continue
+        elif status_filter not in ("", "all", "active") and item["status"] != status_filter:
+            continue
+        if approval_filter not in ("", "all") and item["approval_status"] != approval_filter:
+            continue
+        if search:
+            haystack = " ".join(
+                str(item.get(k) or "")
+                for k in (
+                    "repair_code",
+                    "case_number",
+                    "order_number",
+                    "customer_name",
+                    "customer_phone",
+                    "item_description",
+                    "issue_summary",
+                    "notes",
+                )
+            ).lower()
+            if search not in haystack:
+                continue
+        filtered.append(item)
+
+    filtered.sort(key=lambda x: (0 if x["is_active"] else 1, -int(x["id"])))
+
+    approved_total = round(
+        sum(
+            float(i["quote_bhd"])
+            for i in enriched
+            if i["approval_status"] == "approved" and i["quote_bhd"] is not None
+        ),
+        3,
+    )
+    kpis = {
+        "at_workshop_count": sum(1 for i in enriched if i["is_active"]),
+        "awaiting_quote_or_approval": sum(
+            1
+            for i in enriched
+            if i["is_active"] and i["approval_status"] in ("pending_quote", "pending_approval")
+        ),
+        "approved_count": sum(1 for i in enriched if i["approval_status"] == "approved"),
+        "exited_count": sum(1 for i in enriched if i["status"] == "exited"),
+        "approved_total_bhd": approved_total,
+        "approved_total_formatted": format_bhd(approved_total),
+    }
+
+    return {
+        "items": filtered,
+        "kpis": kpis,
+        "total_all": len(enriched),
+    }
+
+
+def update_workshop_repair(
+    ref: int | str,
+    updates: dict[str, Any],
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    init_db(db_path)
+    existing = get_workshop_repair(ref, db_path=db_path)
+    if not existing:
+        return None
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today_iso = date.today().isoformat()
+
+    fields: dict[str, Any] = {
+        "case_number": existing["case_number"],
+        "order_number": existing["order_number"],
+        "customer_name": existing["customer_name"],
+        "customer_phone": existing["customer_phone"],
+        "item_description": existing["item_description"],
+        "issue_summary": existing["issue_summary"],
+        "arrived_date": existing["arrived_date"],
+        "quote_bhd": existing["quote_bhd"],
+        "approval_status": existing["approval_status"],
+        "approved_date": existing["approved_date"],
+        "exited_date": existing["exited_date"],
+        "status": existing["status"],
+        "notes": existing["notes"],
+    }
+
+    for str_key in (
+        "case_number",
+        "order_number",
+        "customer_name",
+        "customer_phone",
+        "item_description",
+        "issue_summary",
+        "notes",
+    ):
+        if str_key in updates and updates[str_key] is not None:
+            val = str(updates[str_key]).strip()
+            if str_key == "customer_name" and not val:
+                continue
+            fields[str_key] = val
+
+    if "arrived_date" in updates and updates["arrived_date"]:
+        fields["arrived_date"] = _parse_iso_date(updates["arrived_date"]).isoformat()
+
+    explicit_approval = "approval_status" in updates and str(updates.get("approval_status") or "").strip() in WORKSHOP_APPROVAL_LABELS
+    explicit_status = "status" in updates and str(updates.get("status") or "").strip() in WORKSHOP_STATUS_LABELS
+
+    if "quote_bhd" in updates:
+        fields["quote_bhd"] = _parse_optional_bhd(updates["quote_bhd"])
+        if fields["quote_bhd"] is not None and existing["approval_status"] == "pending_quote" and not explicit_approval:
+            fields["approval_status"] = "pending_approval"
+
+    if explicit_approval:
+        fields["approval_status"] = str(updates["approval_status"]).strip()
+
+    if "approved_date" in updates:
+        fields["approved_date"] = str(updates["approved_date"] or "").strip() or None
+
+    if fields["approval_status"] == "approved" and not fields["approved_date"]:
+        fields["approved_date"] = today_iso
+    if fields["approval_status"] == "approved" and fields["status"] == "at_workshop" and not explicit_status:
+        fields["status"] = "in_repair"
+
+    if "exited_date" in updates:
+        new_exit = str(updates["exited_date"] or "").strip() or None
+        fields["exited_date"] = new_exit
+        if new_exit and not explicit_status:
+            fields["status"] = "exited"
+
+    if explicit_status:
+        fields["status"] = str(updates["status"]).strip()
+
+    if fields["status"] == "exited" and not fields["exited_date"]:
+        fields["exited_date"] = today_iso
+
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE workshop_repairs SET
+                case_number = ?, order_number = ?, customer_name = ?, customer_phone = ?,
+                item_description = ?, issue_summary = ?, arrived_date = ?, quote_bhd = ?,
+                approval_status = ?, approved_date = ?, exited_date = ?, status = ?,
+                notes = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                fields["case_number"],
+                fields["order_number"],
+                fields["customer_name"],
+                fields["customer_phone"],
+                fields["item_description"],
+                fields["issue_summary"],
+                fields["arrived_date"],
+                fields["quote_bhd"],
+                fields["approval_status"],
+                fields["approved_date"],
+                fields["exited_date"],
+                fields["status"],
+                fields["notes"],
+                now_str,
+                existing["id"],
+            ),
+        )
+        row = conn.execute("SELECT * FROM workshop_repairs WHERE id = ?", (existing["id"],)).fetchone()
+    return _enrich_workshop_row(dict(row)) if row else None
+
+
+def delete_workshop_repair(ref: int | str, db_path: Path | None = None) -> bool:
+    init_db(db_path)
+    existing = get_workshop_repair(ref, db_path=db_path)
+    if not existing:
+        return False
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM workshop_repairs WHERE id = ?", (existing["id"],))
+    return True
