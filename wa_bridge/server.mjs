@@ -48,6 +48,13 @@ const WATCHED_GROUP_KEYWORDS = [
   "inquiry",
 ];
 const IMAGE_SAVE_KEYWORDS = ["loving my bag", "love my bag", "shoes before", "before", "قبل الغسيل", "damage", "damaged", "lost"];
+const WATCHED_DM_PHONES = ["66988803"];
+
+function isWatchedDm(jid) {
+  if (!jid || String(jid).endsWith("@g.us")) return false;
+  const ph = jidToPhone(jid);
+  return WATCHED_DM_PHONES.some((wp) => ph.includes(wp));
+}
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -247,10 +254,9 @@ async function recordIncomingMessage(msgObj, isNotify = false) {
     Date.now() - msgMs <= HISTORY_IMAGE_MAX_AGE_MS;
   if (
     (isNotify || recentEnoughForHistImg) &&
-    isGroup &&
     media_type === "image" &&
     imageMsg &&
-    shouldSaveGroupImage(groupName) &&
+    ((isGroup && shouldSaveGroupImage(groupName)) || isWatchedDm(jid)) &&
     Number(imageMsg.fileLength || 0) <= MAX_MEDIA_BYTES
   ) {
     try {
@@ -287,8 +293,10 @@ async function recordIncomingMessage(msgObj, isNotify = false) {
   messageIds.add(entry.id);
   messages.push(entry);
   if (messages.length > MAX_MESSAGES) {
-    // Prefer evicting non-watched / DM messages first so operational groups keep long history
-    let dropIdx = messages.findIndex((m) => !m.is_group || !isWatchedGroup(m.group_name));
+    // Prefer evicting non-watched / DM messages first so operational groups & Hazem's chat keep long history
+    let dropIdx = messages.findIndex(
+      (m) => (!m.is_group && !isWatchedDm(m.jid)) || (m.is_group && !isWatchedGroup(m.group_name))
+    );
     if (dropIdx < 0) dropIdx = 0;
     const [dropped] = messages.splice(dropIdx, 1);
     if (dropped?.id) messageIds.delete(dropped.id);
@@ -548,6 +556,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && pathname === "/messages") {
       const grp = String(parsed.searchParams.get("group") || "").trim().toLowerCase();
+      const phoneParam = String(parsed.searchParams.get("phone") || "").replace(/\D/g, "");
       const q = String(parsed.searchParams.get("q") || "").trim().toLowerCase();
       const days = Number(parsed.searchParams.get("days") || "0") || 0;
       const limit = Math.min(200, Math.max(1, Number(parsed.searchParams.get("limit") || "30") || 30));
@@ -560,7 +569,11 @@ const server = http.createServer(async (req, res) => {
           return !Number.isFinite(ts) || ts >= cutoffMs;
         });
       }
-      if (grp === "dm" || grp === "direct") {
+      if (phoneParam) {
+        filtered = filtered.filter(
+          (m) => jidToPhone(m.jid).includes(phoneParam) || String(m.sender_phone || "").includes(phoneParam)
+        );
+      } else if (grp === "dm" || grp === "direct") {
         filtered = filtered.filter((m) => !m.is_group);
       } else if (grp) {
         filtered = filtered.filter(
