@@ -64,13 +64,21 @@ def wa_bridge_list_groups(query: str = "") -> dict[str, Any]:
         return {"ok": False, "connected": False, "groups": [], "error": str(exc)}
 
 
-def wa_bridge_get_messages(group: str = "", query: str = "", limit: int = 25) -> dict[str, Any]:
+def wa_bridge_get_messages(
+    group: str = "",
+    query: str = "",
+    limit: int = 25,
+    days: int = 0,
+) -> dict[str, Any]:
     try:
-        r = requests.get(
-            f"{WA_BRIDGE_URL}/messages",
-            params={"group": group or "", "q": query or "", "limit": int(limit or 25)},
-            timeout=_TIMEOUT,
-        )
+        params: dict[str, Any] = {
+            "group": group or "",
+            "q": query or "",
+            "limit": int(limit or 25),
+        }
+        if days and int(days) > 0:
+            params["days"] = int(days)
+        r = requests.get(f"{WA_BRIDGE_URL}/messages", params=params, timeout=_TIMEOUT)
         return r.json()
     except (requests.RequestException, ValueError) as exc:
         return {"ok": False, "connected": False, "count": 0, "messages": [], "error": str(exc)}
