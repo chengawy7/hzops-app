@@ -647,6 +647,50 @@ def http_pull_daily_report_signals(
     }
 
 
+def _extract_location_url(m: dict[str, Any]) -> str:
+    """Extract a Google/Apple/Waze maps URL from a WhatsApp message (location pin or text link)."""
+    if not isinstance(m, dict):
+        return ""
+    lat = m.get("latitude") or m.get("lat")
+    lng = m.get("longitude") or m.get("lng") or m.get("lon")
+    loc = m.get("location")
+    if isinstance(loc, dict):
+        lat = lat or loc.get("latitude") or loc.get("lat")
+        lng = lng or loc.get("longitude") or loc.get("lng") or loc.get("lon")
+    for nested_key in ("payload", "meta", "media", "data"):
+        sub = m.get(nested_key)
+        if isinstance(sub, str) and sub.strip().startswith("{"):
+            try:
+                sub = json.loads(sub)
+            except ValueError:
+                sub = None
+        if isinstance(sub, dict):
+            lat = lat or sub.get("latitude") or sub.get("lat")
+            lng = lng or sub.get("longitude") or sub.get("lng") or sub.get("lon")
+            sloc = sub.get("location")
+            if isinstance(sloc, dict):
+                lat = lat or sloc.get("latitude") or sloc.get("lat")
+                lng = lng or sloc.get("longitude") or sloc.get("lng") or sloc.get("lon")
+    if lat is not None and lng is not None:
+        try:
+            flat, flng = float(lat), float(lng)
+            if -90 <= flat <= 90 and -180 <= flng <= 180 and (flat != 0 or flng != 0):
+                return f"https://maps.google.com/?q={flat},{flng}"
+        except (TypeError, ValueError):
+            pass
+
+    body = str(m.get("body") or m.get("message") or "")
+    if body:
+        url_m = re.search(
+            r"(https?://(?:maps\.google\.com|www\.google\.com/maps|goo\.gl/maps|maps\.app\.goo\.gl|maps\.apple\.com|waze\.com)[^\s\"'<>]*)",
+            body,
+            re.IGNORECASE,
+        )
+        if url_m:
+            return url_m.group(1).strip()
+    return ""
+
+
 def http_pull_inbox_actionable_chats(
     limit: int = 8,
     filter_mode: str = "needs_reply",
@@ -690,6 +734,13 @@ def http_pull_inbox_actionable_chats(
                     convs.append(c)
 
     selected_ids: list[int] = []
+    # Direct conv_id lookup (e.g. "60463" or "#60463") even if not on pages 1-4
+    sq_id_clean = re.sub(r"^(?:chat|#|\s)+", "", sq, flags=re.IGNORECASE).strip()
+    if sq_id_clean.isdigit() and 3 <= len(sq_id_clean) <= 8:
+        direct_cid = int(sq_id_clean)
+        if direct_cid not in selected_ids:
+            selected_ids.append(direct_cid)
+
     for c in convs:
         cname = str(c.get("name") or "")
         if re.search(r"1991\s*laundry", cname, re.IGNORECASE):
@@ -697,7 +748,13 @@ def http_pull_inbox_actionable_chats(
         cphone = str(c.get("phone") or "")
         cphone_short = normalize_bh_phone(cphone)
         if sq:
-            if sq not in cname.lower() and sq not in cphone.lower() and (not sq_digits or sq_digits not in cphone_short):
+            cid_match = sq_id_clean.isdigit() and str(c.get("id") or "") == sq_id_clean
+            if (
+                not cid_match
+                and sq not in cname.lower()
+                and sq not in cphone.lower()
+                and (not sq_digits or sq_digits not in cphone_short)
+            ):
                 continue
         else:
             unread = int(c.get("unread_count") or 0)
@@ -709,7 +766,8 @@ def http_pull_inbox_actionable_chats(
             if mode == "needs_reply":
                 if not (unread > 0 or want_talk == 1 or (handover == 1 and latest_dir in ("in", "inbound"))):
                     continue
-        selected_ids.append(c["id"])
+        if c["id"] not in selected_ids:
+            selected_ids.append(c["id"])
         if len(selected_ids) >= max(1, min(limit, 12)):
             break
 
@@ -746,7 +804,11 @@ def http_pull_inbox_actionable_chats(
         recent_msgs: list[dict[str, Any]] = []
         latest_inbound_id: int | None = None
         latest_inbound_text = ""
+        latest_location_url = ""
         for m in msgs:
+            loc_url = _extract_location_url(m)
+            if loc_url:
+                latest_location_url = loc_url
             if str(m.get("direction") or "").lower() in ("in", "inbound", "incoming", "received"):
                 if isinstance(m.get("id"), int):
                     latest_inbound_id = m["id"]
@@ -756,12 +818,19 @@ def http_pull_inbox_actionable_chats(
         for m in msgs[-12:]:
             d = str(m.get("direction") or "").lower()
             sender = "customer" if d in ("in", "inbound", "incoming", "received") else "laundry"
-            body = str(m.get("body") or m.get("message") or "").strip() or f"[{m.get('type') or 'media'}]"
+            raw_b = str(m.get("body") or m.get("message") or "").strip()
+            loc_url = _extract_location_url(m)
+            if raw_b:
+                body = raw_b if (not loc_url or loc_url in raw_b) else f"{raw_b}\n{loc_url}"
+            elif loc_url:
+                body = f"[Location] {loc_url}"
+            else:
+                body = f"[{m.get('type') or 'media'}]"
             recent_msgs.append(
                 {
                     "id": m.get("id"),
                     "from": sender,
-                    "text": body[:400],
+                    "text": body[:500],
                     "at": str(m.get("sent_at") or m.get("created_at") or "")[:19],
                 }
             )
@@ -782,6 +851,7 @@ def http_pull_inbox_actionable_chats(
                 "mode": "AGENT" if int(conv.get("handover") or 0) == 1 else "BOT",
                 "want_to_talk": bool(conv.get("want_to_talk")),
                 "window_open": window_open,
+                "location_link": latest_location_url,
                 "last_message_at": str(conv.get("last_message_at") or ""),
                 "latest_inbound_id": latest_inbound_id,
                 "latest_inbound_text": latest_inbound_text[:300],
