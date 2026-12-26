@@ -1613,6 +1613,40 @@ def import_storage_state(
     }
 
 
+def sync_damaged_label_for_phone(
+    phone: str,
+    should_have_label: bool,
+    label_name: str = "damaged",
+) -> dict[str, Any]:
+    """Pure-HTTP wrapper to add/remove the 'damaged' label on Dilmun ERP for one customer phone."""
+    if not DEFAULT_STORAGE_STATE.exists():
+        return {"ok": False, "error": "No erp_storage_state.json"}
+    from backend.http_erp_client import http_set_phone_label
+
+    return http_set_phone_label(
+        phone=phone,
+        label_name=label_name,
+        add=bool(should_have_label),
+        state_path=DEFAULT_STORAGE_STATE,
+    )
+
+
+def sync_all_damaged_labels(
+    open_phones: list[str],
+    label_name: str = "damaged",
+) -> dict[str, Any]:
+    """Pure-HTTP wrapper to reconcile the 'damaged' label with all currently open Damage & Loss phones."""
+    if not DEFAULT_STORAGE_STATE.exists():
+        return {"ok": False, "error": "No erp_storage_state.json"}
+    from backend.http_erp_client import http_sync_damaged_labels
+
+    return http_sync_damaged_labels(
+        open_phones=open_phones,
+        label_name=label_name,
+        state_path=DEFAULT_STORAGE_STATE,
+    )
+
+
 if __name__ == "__main__":
     import argparse
     import json
