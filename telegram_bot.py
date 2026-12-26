@@ -79,6 +79,7 @@ from backend.wa_bridge_client import (
     wa_bridge_request_pairing_code,
     wa_bridge_status,
 )
+from backend.wa_damage_sync import apply_wa_damage_sync, build_wa_damage_sync_preview
 
 # Per-user short-term conversation memory for true multi-turn AI Agent behavior
 CHAT_HISTORY: dict[str, list[dict[str, str]]] = {}
@@ -88,6 +89,7 @@ INBOX_STATE_PATH = DATA_DIR / "telegram_inbox_state.json"
 PENDING_WA_DRAFTS_PATH = DATA_DIR / "pending_wa_drafts.json"
 PENDING_CAMPAIGNS_PATH = DATA_DIR / "pending_campaigns.json"
 PENDING_TAGS_PATH = DATA_DIR / "pending_tag_batches.json"
+PENDING_DAMAGE_SYNC_PATH = DATA_DIR / "pending_damage_sync.json"
 BH_TZ = timezone(timedelta(hours=3))
 
 
@@ -104,6 +106,87 @@ def _load_json_store(path: Path, default: dict[str, Any]) -> dict[str, Any]:
 def _save_json_store(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _save_damage_sync_draft(tg_chat_id: str | int, preview: dict[str, Any]) -> dict[str, Any]:
+    store = _load_json_store(PENDING_DAMAGE_SYNC_PATH, {"syncs": {}})
+    sid = uuid.uuid4().hex[:8]
+    item = {
+        "sync_id": sid,
+        "tg_chat_id": str(tg_chat_id),
+        "damage_group": preview.get("damage_group", ""),
+        "before_group": preview.get("before_group", ""),
+        "new_candidates": preview.get("new_candidates") or [],
+        "status": "pending",
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    store.setdefault("syncs", {})[sid] = item
+    if len(store["syncs"]) > 20:
+        for old_k in list(store["syncs"].keys())[:-20]:
+            store["syncs"].pop(old_k, None)
+    _save_json_store(PENDING_DAMAGE_SYNC_PATH, store)
+    return item
+
+
+def _build_damage_sync_preview_response(
+    chat_id: str | int,
+    days: int = 35,
+    damage_group: str = "",
+    before_group: str = "",
+) -> tuple[str, dict[str, Any] | None]:
+    prev = build_wa_damage_sync_preview(
+        days=days,
+        damage_group_hint=damage_group,
+        before_group_hint=before_group,
+    )
+    if not prev.get("ok"):
+        avail = prev.get("available_groups") or []
+        extra = ("\nالجروبات المتاحة:\n• " + "\n• ".join(str(x) for x in avail)) if avail else ""
+        return f"⚠️ {prev.get('error', 'تعذّر فحص الجروب.')}{extra}", None
+
+    new_cands = prev.get("new_candidates") or []
+    existing = prev.get("existing_matches") or []
+    lines = [
+        f"🔎 معاينة حالات جروب **{prev['damage_group']}** (آخر {prev['days']} يوم):",
+        f"• جروب الصور قبل الغسيل: **{prev.get('before_group') or 'غير موجود'}**",
+        f"• الرسايل المفحوصة: {prev['scanned_damage_msgs']} (تلف/فقدان) · {prev['scanned_before_msgs']} (before)",
+        f"• حالات جديدة جاهزة للـ Synchronize: **{len(new_cands)}** | مسجلة بالفعل: **{len(existing)}**",
+    ]
+    if existing:
+        ex_nums = ", ".join(str(e.get("existing_case_number") or "?") for e in existing[:8])
+        lines.append(f"  ↳ (مسجلة مسبقاً ولن تتكرر: {ex_nums})")
+
+    if not new_cands:
+        lines.append("\n✅ مفيش حالات جديدة غير مسجلة في الفترة دي.")
+        return "\n".join(lines), None
+
+    lines.append("")
+    for idx, c in enumerate(new_cands[:15], 1):
+        ph = c.get("customer_phone") or "—"
+        ord_s = f" | {c['order_number']}" if c.get("order_number") else ""
+        aft = "✓" if c.get("after_image") else "—"
+        bef = "✓ من before" if c.get("before_image") else ("⚠️ بدون صورة" if "لم يتم" in str(c.get("before_match_note")) else c.get("before_match_note", "—"))
+        lines.append(
+            f"{idx}) **{c.get('customer_name')}** ({ph}{ord_s}) — {c.get('complaint_date')}\n"
+            f"   {c.get('item_description') or c.get('issue_type')} | بعد: {aft} | قبل: {bef}"
+        )
+    if len(new_cands) > 15:
+        lines.append(f"\n... و{len(new_cands) - 15} حالة أخرى.")
+
+    draft = _save_damage_sync_draft(chat_id, prev)
+    lines.append("\n⚠️ لن تتم إضافة أي حالة قبل موافقتك — راجع القائمة واضغط:")
+    markup = {
+        "inline_keyboard": [
+            [
+                {
+                    "text": f"✅ موافق — اعمل Synchronize ({len(new_cands)} حالة)",
+                    "callback_data": f"sync_dmg_{draft['sync_id']}",
+                },
+                {"text": "❌ إلغاء", "callback_data": f"cancel_dmg_{draft['sync_id']}"},
+            ]
+        ]
+    }
+    return "\n".join(lines), markup
 
 
 def _sync_phone_damaged_label_bg(phone: str) -> None:
@@ -721,6 +804,16 @@ def _execute_agent_tool(
     if tool == "sync_damaged_labels":
         return _reconcile_all_damaged_labels()
 
+    if tool == "preview_wa_damage_sync":
+        days = int(args.get("days") or 35)
+        dg = str(args.get("damage_group") or "").strip()
+        bg = str(args.get("before_group") or "").strip()
+        txt, markup = _build_damage_sync_preview_response(chat_id, days=days, damage_group=dg, before_group=bg)
+        out_res: dict[str, Any] = {"ok": True, "preview_text": txt}
+        if markup:
+            out_res["_reply_markup"] = markup
+        return out_res
+
     if tool == "delete_damage_case":
         ref = str(args.get("case_ref") or "last").strip()
         if ref.lower() == "last":
@@ -1049,6 +1142,7 @@ def run_ai_agent(
         '- `update_workshop_repair` {"repair_ref": "MM-001", "quote_bhd": null, "approval_status": "approved|rejected|pending_approval", "exited_date": "YYYY-MM-DD", "status": "at_workshop|in_repair|ready_pickup|exited", "notes": "..."} -> تحديث تسعيرة مودا مول أو الموافقة أو تاريخ الخروج.\n'
         '- `list_whatsapp_groups` {"query": ""} -> عرض جروبات WhatsApp Web المربوطة (مثل `loving my bag`, `shoes before`, `damage and lost`, `delivery`, `customer service`, `inquiries`).\n'
         '- `read_whatsapp_group_messages` {"group": "loving my bag", "query": "", "limit": 20} -> قراءة آخر رسايل جروب معين في واتساب ويب أو البحث برقم/كلمة في كل الجروبات (Read-Only).\n'
+        '- `preview_wa_damage_sync` {"days": 35, "damage_group": "", "before_group": ""} -> فحص جروب `damaged_and_lost` آخر شهر والبحث عن الصور الناقصة قبل الغسيل في جروب `before`، ويعرضها مع زر موافقة قبل عمل Synchronize!\n'
         '- `get_pending_tasks` {} -> المهام المعلقة للموافقة.\n\n'
         "رجّع JSON **فقط** (بدون markdown أو كلام بره الـ JSON) بواحدة من الصيغتين:\n"
         '1) لتنفيذ أداة: {"action": "tool", "tool": "اسم_الأداة", "args": {...}}\n'
@@ -1085,7 +1179,7 @@ def run_ai_agent(
         if decision.get("action") == "tool" and decision.get("tool"):
             tname = str(decision["tool"]).strip()
             targs = decision.get("args") if isinstance(decision.get("args"), dict) else {}
-            if tname in ("auto_extract_day", "get_inbox_messages", "check_unread_inbox", "inspect_campaigns_and_tags", "draft_campaign", "list_quick_replies", "draft_quick_reply", "lookup_delivery_driver", "draft_tag_batch", "list_whatsapp_groups", "read_whatsapp_group_messages") and step_idx == 0:
+            if tname in ("auto_extract_day", "get_inbox_messages", "check_unread_inbox", "inspect_campaigns_and_tags", "draft_campaign", "list_quick_replies", "draft_quick_reply", "lookup_delivery_driver", "draft_tag_batch", "list_whatsapp_groups", "read_whatsapp_group_messages", "preview_wa_damage_sync") and step_idx == 0:
                 api.send_message(chat_id, "ثواني بسحب البيانات لايف من الموقع...")
             try:
                 tool_res = _execute_agent_tool(tname, targs, chat_id=chat_id, photo_rel=photo_rel)
@@ -1472,6 +1566,7 @@ def handle_text_message(
             "/wa_pair 973XXXXXXXX — ربط واتساب بكود 8 أرقام (على نفس الموبايل)\n"
             "/wa_groups — عرض جروبات واتساب المربوطة\n"
             "/sync_damaged — مزامنة ليبل damaged (إضافة المفتوحة وحذف المغلقة)\n"
+            "/sync_wa_cases — فحص جروب damaged_and_lost والبحث في before ثم معاينة وموافقة\n"
             "/inbox — فحص المحادثات غير المقروءة\n"
             "/tasks — المهام المستنية موافقتك (Approve)\n"
             "/sync — مزامنة الداشبورد وinbox وDilmun ERP\n"
@@ -1603,6 +1698,15 @@ def handle_text_message(
             out = f"⚠️ تعذّرت مزامنة ليبل damaged: {res.get('error', 'خطأ غير معروف')}"
         api.send_message(chat_id, out)
         mirror_to_team(api, cfg, chat_id, sender_label, out)
+        return
+
+    if lower.startswith("/sync_wa_cases"):
+        parts = raw.split()
+        days_arg = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 35
+        api.send_message(chat_id, f"🔎 جاري فحص جروب damaged_and_lost والبحث في جروب before (آخر {days_arg} يوم)...")
+        out, markup = _build_damage_sync_preview_response(chat_id, days=days_arg)
+        api.send_message(chat_id, out, reply_markup=markup)
+        mirror_to_team(api, cfg, chat_id, sender_label, out, reply_markup=markup)
         return
 
     if lower == "/inbox":
@@ -1871,6 +1975,41 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
                 chat_id,
                 f"⚠️ ما قدرتش أجدول الحملة #{item['campaign_name']}:\n{res.get('error', 'خطأ غير معروف')}",
             )
+        return
+
+    if data.startswith("sync_dmg_") or data.startswith("cancel_dmg_"):
+        sid = data.split("_", 2)[-1].strip()
+        store = _load_json_store(PENDING_DAMAGE_SYNC_PATH, {"syncs": {}})
+        item = store.get("syncs", {}).get(sid)
+        if not item or item.get("status") != "pending":
+            api.answer_callback(cq_id, "المعاينة دي منتهية أو اتنفذت قبل كده.")
+            return
+        if data.startswith("cancel_dmg_"):
+            item["status"] = "cancelled"
+            _save_json_store(PENDING_DAMAGE_SYNC_PATH, store)
+            done_txt = "❌ تم إلغاء مزامنة حالات جروب damaged_and_lost."
+            api.answer_callback(cq_id, "تم الإلغاء")
+            if chat_id and msg_id:
+                api.edit_message(chat_id, msg_id, done_txt)
+            mirror_to_team(api, cfg, chat_id, actor_label, done_txt)
+            return
+        api.answer_callback(cq_id, "جاري إضافة الحالات للداشبورد...")
+        res = apply_wa_damage_sync(item.get("new_candidates") or [])
+        item["status"] = "synced"
+        item["synced_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _save_json_store(PENDING_DAMAGE_SYNC_PATH, store)
+        created = res.get("created_cases") or []
+        for c in created:
+            _sync_phone_damaged_label_bg(c.get("customer_phone", ""))
+        codes = ", ".join(c.get("case_number", "?") for c in created[:15])
+        done_txt = (
+            f"✅ {actor_label} وافق وتمت مزامنة **{res.get('created_count', 0)}** حالة من جروب {item.get('damage_group', 'damaged_and_lost')} إلى Damage & Loss!\n"
+            f"• الأرقام الجديدة: {codes}\n"
+            "• جاري إضافة ليبل `damaged` لأرقامهم تلقائياً على الواتساب."
+        )
+        if chat_id and msg_id:
+            api.edit_message(chat_id, msg_id, done_txt)
+        mirror_to_team(api, cfg, chat_id, actor_label, done_txt)
         return
 
     if data == "skip_task":
