@@ -753,7 +753,7 @@ def http_pull_inbox_actionable_chats(
                 b = str(m.get("body") or m.get("message") or "").strip()
                 if b:
                     latest_inbound_text = b
-        for m in msgs[-5:]:
+        for m in msgs[-12:]:
             d = str(m.get("direction") or "").lower()
             sender = "customer" if d in ("in", "inbound", "incoming", "received") else "laundry"
             body = str(m.get("body") or m.get("message") or "").strip() or f"[{m.get('type') or 'media'}]"
@@ -761,10 +761,14 @@ def http_pull_inbox_actionable_chats(
                 {
                     "id": m.get("id"),
                     "from": sender,
-                    "text": body[:300],
+                    "text": body[:400],
                     "at": str(m.get("sent_at") or m.get("created_at") or "")[:19],
                 }
             )
+        context_thread = "\n".join(
+            f"• [{'عميل' if rm['from'] == 'customer' else '1991'} {rm['at'][11:16] if len(rm['at']) >= 16 else rm['at']}]: {rm['text']}"
+            for rm in recent_msgs
+        )
         win = conv.get("window")
         window_open = bool(win.get("open", True)) if isinstance(win, dict) else bool(win if win is not None else True)
         full_ph = str(conv.get("phone") or "").strip()
@@ -782,6 +786,7 @@ def http_pull_inbox_actionable_chats(
                 "latest_inbound_id": latest_inbound_id,
                 "latest_inbound_text": latest_inbound_text[:300],
                 "recent_messages": recent_msgs,
+                "context_thread": context_thread,
             }
         )
 
@@ -1342,4 +1347,279 @@ def http_assign_tag_to_untagged_batch(
         "tagged_count": len(ids),
         "remaining_untagged": max(0, untagged_total - len(ids)),
         "message": msg,
+    }
+
+
+def _extract_csrf_headers(sess: requests.Session, html_text: str = "") -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": f"{WA_BASE}/inbox",
+    }
+    xsrf = _xsrf_header(sess, "whatsapp.dilmun-erp.com")
+    if xsrf:
+        headers["X-XSRF-TOKEN"] = xsrf
+    if html_text:
+        m = re.search(r'<meta[^>]*name=["\']csrf-token["\'][^>]*content=["\']([^"\']+)["\']', html_text)
+        if m:
+            headers["X-CSRF-TOKEN"] = m.group(1).strip()
+    return headers
+
+
+def _ensure_label_in_session(
+    sess: requests.Session,
+    name: str = "damaged",
+    color: str = "#ef4444",
+) -> tuple[dict[str, Any] | None, bool, dict[str, str]]:
+    r_inb = sess.get(f"{WA_BASE}/inbox", timeout=25)
+    html_text = r_inb.text
+    headers = _extract_csrf_headers(sess, html_text)
+    dp = _extract_inertia_page(html_text) or {}
+    labels = ((dp.get("props") or {}).get("labels")) or []
+    target_low = name.strip().lower()
+    for lb in labels:
+        if str(lb.get("name") or "").strip().lower() == target_low:
+            return lb, False, headers
+
+    r_cr = sess.post(
+        f"{WA_BASE}/inbox/labels",
+        headers=headers,
+        json={"name": name.strip(), "color": color},
+        timeout=20,
+    )
+    if r_cr.status_code < 400:
+        try:
+            rj = r_cr.json()
+            created_lb = rj.get("label") if isinstance(rj, dict) else None
+            if created_lb:
+                return created_lb, True, headers
+        except ValueError:
+            pass
+    return None, False, headers
+
+
+def http_ensure_label(
+    name: str = "damaged",
+    color: str = "#ef4444",
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    sess, orig_state = _build_session(state_path)
+    if not sess:
+        return {"ok": False, "error": "No erp_storage_state.json"}
+    wa_ok, _ = _ensure_wa_http(sess)
+    if not wa_ok:
+        return {"ok": False, "error": "WhatsApp session expired."}
+    lb, created, _ = _ensure_label_in_session(sess, name=name, color=color)
+    _persist_session_cookies(sess, orig_state, state_path)
+    if not lb:
+        return {"ok": False, "error": f"Could not create or find label '{name}'."}
+    return {"ok": True, "label": lb, "created": created}
+
+
+def _find_conv_id_for_phone_label(
+    sess: requests.Session,
+    label_id: int,
+    phone8: str,
+    headers: dict[str, str],
+) -> int | None:
+    try:
+        r = sess.get(
+            f"{WA_BASE}/inbox/labels/{label_id}/search",
+            params={"search": phone8},
+            headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            return None
+        convs = (r.json() or {}).get("conversations") or []
+        for c in convs:
+            cph = normalize_bh_phone(str(c.get("phone") or ""))
+            if cph == phone8 and c.get("id"):
+                return int(c["id"])
+        for c in convs:
+            cph = normalize_bh_phone(str(c.get("phone") or ""))
+            if phone8 in cph and c.get("id"):
+                return int(c["id"])
+    except Exception:
+        pass
+    return None
+
+
+def http_set_phone_label(
+    phone: str,
+    label_name: str = "damaged",
+    add: bool = True,
+    color: str = "#ef4444",
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Add or remove a Dilmun ERP Inbox label (default 'damaged') for a customer phone."""
+    short_ph = normalize_bh_phone(str(phone or ""))
+    if len(short_ph) < 7:
+        return {"ok": False, "error": "Invalid phone number."}
+
+    sess, orig_state = _build_session(state_path)
+    if not sess:
+        return {"ok": False, "error": "No erp_storage_state.json"}
+    wa_ok, _ = _ensure_wa_http(sess)
+    if not wa_ok:
+        return {"ok": False, "error": "WhatsApp session expired."}
+
+    lb, created_lb, headers = _ensure_label_in_session(sess, name=label_name, color=color)
+    if not lb or not lb.get("id"):
+        _persist_session_cookies(sess, orig_state, state_path)
+        return {"ok": False, "error": f"Could not resolve label '{label_name}'."}
+    lid = int(lb["id"])
+
+    members: list[dict[str, Any]] = []
+    try:
+        rm = sess.get(
+            f"{WA_BASE}/inbox/labels/{lid}/members",
+            headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            timeout=20,
+        )
+        if rm.status_code == 200:
+            members = (rm.json() or {}).get("members") or []
+    except Exception:
+        pass
+
+    matching_members = [
+        m for m in members if normalize_bh_phone(str(m.get("phone") or "")) == short_ph and m.get("id")
+    ]
+
+    if add:
+        if matching_members:
+            _persist_session_cookies(sess, orig_state, state_path)
+            return {
+                "ok": True,
+                "label_name": label_name,
+                "phone": short_ph,
+                "action": "none",
+                "already_labeled": True,
+                "created_label": created_lb,
+            }
+        conv_id = _find_conv_id_for_phone_label(sess, lid, short_ph, headers)
+        if not conv_id:
+            _persist_session_cookies(sess, orig_state, state_path)
+            return {
+                "ok": False,
+                "label_name": label_name,
+                "phone": short_ph,
+                "error": "No matching WhatsApp conversation found for this phone.",
+            }
+        ra = sess.post(
+            f"{WA_BASE}/inbox/labels/{lid}/members",
+            headers=headers,
+            json={"conversation_id": conv_id},
+            timeout=20,
+        )
+        _persist_session_cookies(sess, orig_state, state_path)
+        if ra.status_code >= 400:
+            return {"ok": False, "error": f"HTTP {ra.status_code}: {ra.text[:160]}"}
+        return {
+            "ok": True,
+            "label_name": label_name,
+            "phone": short_ph,
+            "conv_id": conv_id,
+            "action": "added",
+            "created_label": created_lb,
+        }
+
+    # Remove label from any matching member conversation
+    removed_ids: list[int] = []
+    for m in matching_members:
+        cid = int(m["id"])
+        rd = sess.delete(
+            f"{WA_BASE}/inbox/labels/{lid}/members/{cid}",
+            headers=headers,
+            timeout=20,
+        )
+        if rd.status_code < 400:
+            removed_ids.append(cid)
+    _persist_session_cookies(sess, orig_state, state_path)
+    return {
+        "ok": True,
+        "label_name": label_name,
+        "phone": short_ph,
+        "action": "removed" if removed_ids else "none",
+        "removed_conv_ids": removed_ids,
+        "created_label": created_lb,
+    }
+
+
+def http_sync_damaged_labels(
+    open_phones: list[str],
+    label_name: str = "damaged",
+    color: str = "#ef4444",
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Reconcile the Dilmun ERP 'damaged' label with the list of currently open Damage & Loss phones."""
+    sess, orig_state = _build_session(state_path)
+    if not sess:
+        return {"ok": False, "error": "No erp_storage_state.json"}
+    wa_ok, _ = _ensure_wa_http(sess)
+    if not wa_ok:
+        return {"ok": False, "error": "WhatsApp session expired."}
+
+    lb, created_lb, headers = _ensure_label_in_session(sess, name=label_name, color=color)
+    if not lb or not lb.get("id"):
+        _persist_session_cookies(sess, orig_state, state_path)
+        return {"ok": False, "error": f"Could not resolve label '{label_name}'."}
+    lid = int(lb["id"])
+
+    open_set = {
+        normalize_bh_phone(str(ph or ""))
+        for ph in (open_phones or [])
+        if len(normalize_bh_phone(str(ph or ""))) >= 7
+    }
+
+    members: list[dict[str, Any]] = []
+    rm = sess.get(
+        f"{WA_BASE}/inbox/labels/{lid}/members",
+        headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+        timeout=20,
+    )
+    if rm.status_code == 200:
+        members = (rm.json() or {}).get("members") or []
+
+    current_phones: set[str] = set()
+    removed: list[str] = []
+    for m in members:
+        mph = normalize_bh_phone(str(m.get("phone") or ""))
+        cid = m.get("id")
+        if mph:
+            current_phones.add(mph)
+        if mph and mph not in open_set and cid:
+            rd = sess.delete(f"{WA_BASE}/inbox/labels/{lid}/members/{int(cid)}", headers=headers, timeout=20)
+            if rd.status_code < 400:
+                removed.append(mph)
+
+    added: list[str] = []
+    not_found: list[str] = []
+    for ph in sorted(open_set - current_phones):
+        cid = _find_conv_id_for_phone_label(sess, lid, ph, headers)
+        if not cid:
+            not_found.append(ph)
+            continue
+        ra = sess.post(
+            f"{WA_BASE}/inbox/labels/{lid}/members",
+            headers=headers,
+            json={"conversation_id": cid},
+            timeout=20,
+        )
+        if ra.status_code < 400:
+            added.append(ph)
+        else:
+            not_found.append(ph)
+
+    _persist_session_cookies(sess, orig_state, state_path)
+    return {
+        "ok": True,
+        "label_id": lid,
+        "label_name": label_name,
+        "created_label": created_lb,
+        "added": added,
+        "removed": removed,
+        "not_found": not_found,
+        "total_open_phones": len(open_set),
     }
