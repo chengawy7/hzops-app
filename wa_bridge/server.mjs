@@ -26,22 +26,28 @@ const AUTH_DIR = path.join(DATA_DIR, "wa_auth");
 const STORE_PATH = path.join(DATA_DIR, "wa_messages.json");
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 
-const MAX_MESSAGES = 600;
+const MAX_MESSAGES = 2500;
 const MAX_MEDIA_BYTES = 600 * 1024;
-const MAX_WA_IMAGES = 40;
+const MAX_WA_IMAGES = 80;
+const HISTORY_IMAGE_MAX_AGE_MS = 45 * 86400 * 1000;
+const HISTORY_MAX_IMAGES = 25;
+let historyImagesDownloaded = 0;
 const WATCHED_GROUP_KEYWORDS = [
   "loving my bag",
   "love my bag",
   "moda mall",
   "shoes before",
+  "before",
+  "قبل الغسيل",
   "damage",
+  "damaged",
   "lost",
   "delivery",
   "customer service",
   "inquiries",
   "inquiry",
 ];
-const IMAGE_SAVE_KEYWORDS = ["loving my bag", "love my bag", "shoes before", "damage", "lost"];
+const IMAGE_SAVE_KEYWORDS = ["loving my bag", "love my bag", "shoes before", "before", "قبل الغسيل", "damage", "damaged", "lost"];
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -233,8 +239,14 @@ async function recordIncomingMessage(msgObj, isNotify = false) {
   const tsIso = toIsoTimestamp(msgObj?.messageTimestamp);
 
   let savedImageRel = "";
+  const msgMs = Date.parse(tsIso) || 0;
+  const recentEnoughForHistImg =
+    !isNotify &&
+    historyImagesDownloaded < HISTORY_MAX_IMAGES &&
+    msgMs > 0 &&
+    Date.now() - msgMs <= HISTORY_IMAGE_MAX_AGE_MS;
   if (
-    isNotify &&
+    (isNotify || recentEnoughForHistImg) &&
     isGroup &&
     media_type === "image" &&
     imageMsg &&
@@ -249,6 +261,7 @@ async function recordIncomingMessage(msgObj, isNotify = false) {
         const fname = `wa_${stamp}_${safeId}.jpg`;
         fs.writeFileSync(path.join(UPLOADS_DIR, fname), buf);
         savedImageRel = `uploads/${fname}`;
+        if (!isNotify) historyImagesDownloaded += 1;
         pruneSavedImages();
       }
     } catch {
@@ -274,10 +287,11 @@ async function recordIncomingMessage(msgObj, isNotify = false) {
   messageIds.add(entry.id);
   messages.push(entry);
   if (messages.length > MAX_MESSAGES) {
-    const dropped = messages.splice(0, messages.length - MAX_MESSAGES);
-    for (const d of dropped) {
-      if (d?.id) messageIds.delete(d.id);
-    }
+    // Prefer evicting non-watched / DM messages first so operational groups keep long history
+    let dropIdx = messages.findIndex((m) => !m.is_group || !isWatchedGroup(m.group_name));
+    if (dropIdx < 0) dropIdx = 0;
+    const [dropped] = messages.splice(dropIdx, 1);
+    if (dropped?.id) messageIds.delete(dropped.id);
   }
 
   if (isGroup) {
@@ -404,7 +418,7 @@ async function startSocket() {
     });
 
     sock.ev.on("messaging-history.set", async ({ messages: hist }) => {
-      for (const m of (hist || []).slice(-200)) {
+      for (const m of (hist || []).slice(-1500)) {
         await recordIncomingMessage(m, false);
       }
     });
@@ -535,9 +549,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/messages") {
       const grp = String(parsed.searchParams.get("group") || "").trim().toLowerCase();
       const q = String(parsed.searchParams.get("q") || "").trim().toLowerCase();
-      const limit = Math.min(100, Math.max(1, Number(parsed.searchParams.get("limit") || "30") || 30));
+      const days = Number(parsed.searchParams.get("days") || "0") || 0;
+      const limit = Math.min(200, Math.max(1, Number(parsed.searchParams.get("limit") || "30") || 30));
 
       let filtered = messages.slice();
+      if (days > 0) {
+        const cutoffMs = Date.now() - days * 86400 * 1000;
+        filtered = filtered.filter((m) => {
+          const ts = Date.parse(m.timestamp || "");
+          return !Number.isFinite(ts) || ts >= cutoffMs;
+        });
+      }
       if (grp === "dm" || grp === "direct") {
         filtered = filtered.filter((m) => !m.is_group);
       } else if (grp) {
