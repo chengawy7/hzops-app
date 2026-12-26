@@ -69,6 +69,7 @@ def wa_bridge_get_messages(
     query: str = "",
     limit: int = 25,
     days: int = 0,
+    phone: str = "",
 ) -> dict[str, Any]:
     try:
         params: dict[str, Any] = {
@@ -78,6 +79,8 @@ def wa_bridge_get_messages(
         }
         if days and int(days) > 0:
             params["days"] = int(days)
+        if phone and str(phone).strip():
+            params["phone"] = str(phone).strip()
         r = requests.get(f"{WA_BRIDGE_URL}/messages", params=params, timeout=_TIMEOUT)
         return r.json()
     except (requests.RequestException, ValueError) as exc:
