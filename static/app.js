@@ -20,6 +20,7 @@ const state = {
   weeklyData: null,
   weeklySelectedCaseIds: new Set(),
   syncStatus: null,
+  workshopItems: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -781,13 +782,16 @@ function initEvents() {
       $("moduleDamage").classList.toggle("hidden", mod !== "damage");
       $("moduleDaily").classList.toggle("hidden", mod !== "daily");
       $("moduleWeekly").classList.toggle("hidden", mod !== "weekly");
+      $("moduleModaMall").classList.toggle("hidden", mod !== "modamall");
       if (mod === "daily") fetchDailyReports();
       if (mod === "weekly") fetchWeeklyReport();
+      if (mod === "modamall") fetchWorkshopRepairs();
     });
   });
 
   // Daily & Weekly Report Events
   initDailyWeeklyEvents();
+  initModaMallEvents();
 
   // Entry mode switcher
   $("modeBtnAuto").addEventListener("click", () => setEntryMode("auto"));
@@ -1822,6 +1826,42 @@ function initDailyWeeklyEvents() {
   });
   $("btnSyncRunNow").addEventListener("click", runSyncNow);
   $("btnSyncApplyDaily").addEventListener("click", applySyncedToDailyReport);
+  if ($("btnWaBridgeRefresh")) {
+    $("btnWaBridgeRefresh").addEventListener("click", () => {
+      loadWaBridgeStatus();
+      showToast("Refreshed WhatsApp Web bridge status");
+    });
+  }
+  if ($("btnWaBridgePair")) {
+    $("btnWaBridgePair").addEventListener("click", async () => {
+      const phone = ($("waBridgePairPhone").value || "").trim();
+      if (!phone) {
+        showToast("Enter the CS WhatsApp phone number (e.g. 9733xxxxxxx).");
+        return;
+      }
+      const box = $("waBridgePairResult");
+      box.textContent = "Requesting 8-digit pairing code...";
+      const res = await fetch("/api/wa-bridge/pair-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      });
+      const d = await res.json();
+      if (d.ok && d.code) {
+        box.innerHTML = `Pairing Code for <b>${escapeHtml(d.phone)}</b>: <strong class="mono" style="font-size:15px;">${escapeHtml(d.code)}</strong> — enter in WhatsApp → Linked Devices → Link with phone number instead.`;
+      } else {
+        box.textContent = `⚠️ ${d.error || "Could not get pairing code."}`;
+      }
+    });
+  }
+  if ($("btnWaBridgeLogout")) {
+    $("btnWaBridgeLogout").addEventListener("click", async () => {
+      if (!confirm("Unlink the WhatsApp Web device from this bridge?")) return;
+      await fetch("/api/wa-bridge/logout", { method: "POST" });
+      showToast("Device unlinked — click Refresh QR in a few seconds.");
+      setTimeout(loadWaBridgeStatus, 2500);
+    });
+  }
   $("btnSyncOpenLogin").addEventListener("click", async () => {
     const res = await fetch("/api/sync/open-login", { method: "POST" });
     const data = await res.json();
@@ -1980,6 +2020,48 @@ function renderSyncModal(data) {
   $("syncTimestamps").textContent = `${erpTs}${srcNote}`;
 }
 
+async function loadWaBridgeStatus() {
+  const badge = $("waBridgeBadge");
+  const stats = $("waBridgeStats");
+  const qrWrap = $("waBridgeQrWrap");
+  const qrImg = $("waBridgeQrImg");
+  if (!badge || !stats) return;
+  try {
+    const res = await fetch("/api/wa-bridge/status");
+    const d = await res.json();
+    if (d.connected) {
+      badge.textContent = "Connected ✓";
+      badge.className = "sync-badge sync-ok";
+      stats.innerHTML = [
+        `Linked: <b>${escapeHtml(d.me?.phone || "—")}</b>`,
+        `Groups: <b>${d.groups_count ?? 0}</b> · Cached Msgs: <b>${d.messages_count ?? 0}</b>`,
+      ].join(" · ");
+      if (qrWrap) qrWrap.classList.add("hidden");
+    } else if (d.qr_available) {
+      badge.textContent = "Scan QR";
+      badge.className = "sync-badge sync-info";
+      stats.textContent = "Ready to link! Scan QR below or request an 8-digit Pairing Code.";
+      if (qrImg) qrImg.src = `/api/wa-bridge/qr.png?t=${Date.now()}`;
+      if (qrWrap) qrWrap.classList.remove("hidden");
+    } else if (d.status === "offline") {
+      badge.textContent = "Offline";
+      badge.className = "sync-badge sync-wait";
+      stats.textContent = "Bridge runs on Cloud (Render 24/7). Deploy once to link your CS WhatsApp.";
+      if (qrWrap) qrWrap.classList.add("hidden");
+    } else {
+      badge.textContent = d.status || "Connecting...";
+      badge.className = "sync-badge sync-wait";
+      stats.textContent = `Bridge status: ${d.status || "starting"} — click Refresh in a few seconds.`;
+      if (qrWrap) qrWrap.classList.add("hidden");
+    }
+  } catch {
+    badge.textContent = "Offline";
+    badge.className = "sync-badge sync-wait";
+    stats.textContent = "Could not reach WhatsApp Web bridge.";
+    if (qrWrap) qrWrap.classList.add("hidden");
+  }
+}
+
 async function openSyncModal(preferredDate = "") {
   $("syncModal").classList.remove("hidden");
   $("syncTargetDate").value = preferredDate || $("dDate").value || new Date().toISOString().slice(0, 10);
@@ -1990,6 +2072,7 @@ async function openSyncModal(preferredDate = "") {
   }
   const data = await res.json();
   renderSyncModal(data);
+  loadWaBridgeStatus();
 }
 
 async function runSyncNow() {
@@ -2042,6 +2125,222 @@ function applySyncedToDailyReport() {
   }
   updateLiveWaPreview();
   showToast("Loaded synced counters into Daily Report ✓");
+}
+
+// ---------------------------------------------------------------------------
+// Moda Mall (Love My Bag) Workshop Tracker
+// ---------------------------------------------------------------------------
+function resetModaMallForm() {
+  if (!$("mmEditId")) return;
+  $("mmEditId").value = "";
+  $("mmCustomerName").value = "";
+  $("mmCustomerPhone").value = "";
+  $("mmOrderNo").value = "";
+  $("mmCaseNo").value = "";
+  $("mmItemDesc").value = "";
+  $("mmIssue").value = "";
+  $("mmArrivedDate").value = new Date().toISOString().slice(0, 10);
+  $("mmQuoteBhd").value = "";
+  $("mmApproval").value = "pending_quote";
+  $("mmStatus").value = "at_workshop";
+  $("mmExitedDate").value = "";
+  $("mmNotes").value = "";
+  $("btnMmSave").textContent = "Save Item";
+}
+
+function _mmApprovalTagClass(st) {
+  if (st === "approved") return "tag-clothes";
+  if (st === "rejected") return "tag-angry";
+  if (st === "pending_approval") return "tag-call";
+  return "tag-damage";
+}
+
+function _mmStatusTagClass(st) {
+  if (st === "exited") return "tag-clothes";
+  if (st === "cancelled") return "tag-angry";
+  if (st === "ready_pickup") return "tag-call";
+  return "tag-damage";
+}
+
+async function fetchWorkshopRepairs() {
+  const qs = buildQueryString({
+    search: ($("mmSearch") ? $("mmSearch").value : "").trim(),
+    status: $("mmFilterStatus") ? $("mmFilterStatus").value : "all",
+    approval_status: $("mmFilterApproval") ? $("mmFilterApproval").value : "all",
+  });
+  const res = await fetch(`/api/workshop?${qs}`);
+  if (!res.ok) {
+    showToast("Failed to load Moda Mall repairs");
+    return;
+  }
+  const data = await res.json();
+  renderWorkshopRepairs(data);
+}
+
+function renderWorkshopRepairs(data) {
+  const items = data.items || [];
+  const k = data.kpis || {};
+  state.workshopItems = items;
+
+  $("mmKpiActive").textContent = k.at_workshop_count ?? 0;
+  $("mmKpiPending").textContent = k.awaiting_quote_or_approval ?? 0;
+  $("mmKpiApproved").textContent = k.approved_count ?? 0;
+  $("mmKpiExited").textContent = k.exited_count ?? 0;
+  $("mmKpiTotalBhd").textContent = k.approved_total_formatted || "0.000 BHD";
+
+  const tbody = $("mmTableBody");
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No Moda Mall workshop items match the current filter.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = items
+    .map((it) => {
+      const refs = [it.order_number, it.case_number].filter(Boolean).join(" · ");
+      const waHref = buildWaLink(it.customer_phone);
+      const phoneHtml = it.customer_phone
+        ? waHref
+          ? `<a href="${waHref}" target="_blank" class="wa-link mono">${escapeHtml(it.customer_phone)}</a>`
+          : `<span class="mono">${escapeHtml(it.customer_phone)}</span>`
+        : `<span class="muted-inline">—</span>`;
+      const daysLbl = `${it.days_at_workshop ?? 0}d`;
+      const quoteText = it.quote_bhd_formatted || "—";
+      const exitLine = it.exited_date ? `<div class="mono" style="font-size:12px;">${escapeHtml(it.exited_date)}</div>` : "";
+      const notesLine = it.notes ? `<div class="muted-inline" dir="auto" style="font-size:11px; margin-top:2px;">${escapeHtml(it.notes)}</div>` : "";
+      return `
+        <tr>
+          <td class="mono">
+            <strong>${escapeHtml(it.repair_code)}</strong>
+            ${refs ? `<div class="muted-inline" style="font-size:11px;">${escapeHtml(refs)}</div>` : ""}
+          </td>
+          <td>
+            <div dir="auto" style="font-weight:600;">${escapeHtml(it.customer_name)}</div>
+            ${phoneHtml}
+          </td>
+          <td dir="auto">
+            <div>${escapeHtml(it.item_description || "—")}</div>
+            ${it.issue_summary ? `<div class="muted-inline" style="font-size:12px;">${escapeHtml(it.issue_summary)}</div>` : ""}
+            ${notesLine}
+          </td>
+          <td class="mono">
+            <div>${escapeHtml(it.arrived_date)}</div>
+            <div class="muted-inline" style="font-size:11px;">${daysLbl} at workshop</div>
+          </td>
+          <td class="mono" style="font-weight:700;">${escapeHtml(quoteText)}</td>
+          <td><span class="mini-tag ${_mmApprovalTagClass(it.approval_status)}">${escapeHtml(it.approval_label || it.approval_status)}</span></td>
+          <td>
+            <span class="mini-tag ${_mmStatusTagClass(it.status)}">${escapeHtml(it.status_label || it.status)}</span>
+            ${exitLine}
+          </td>
+          <td>
+            <div style="display:flex; flex-wrap:wrap; gap:4px;">
+              ${it.approval_status !== "approved" ? `<button class="btn btn-sm btn-secondary-outline" title="Approve quote" onclick="quickModaMallAction('${escapeHtml(it.repair_code)}', {approval_status: 'approved'})">✅ Approve</button>` : ""}
+              ${it.approval_status !== "rejected" && it.is_active ? `<button class="btn btn-sm btn-danger-outline" title="Reject quote" onclick="quickModaMallAction('${escapeHtml(it.repair_code)}', {approval_status: 'rejected'})">❌ Reject</button>` : ""}
+              ${it.status !== "exited" ? `<button class="btn btn-sm btn-secondary-outline" title="Mark exited from Moda Mall" onclick="quickModaMallAction('${escapeHtml(it.repair_code)}', {status: 'exited'})">📦 Exited</button>` : ""}
+              <button class="btn btn-sm btn-secondary-outline" onclick="editModaMallRow('${escapeHtml(it.repair_code)}')">Edit</button>
+              <button class="btn btn-sm btn-danger-outline" onclick="deleteModaMallRow('${escapeHtml(it.repair_code)}')">✕</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+window.editModaMallRow = (code) => {
+  const it = state.workshopItems.find((x) => x.repair_code === code);
+  if (!it) return;
+  $("mmEditId").value = it.repair_code;
+  $("mmCustomerName").value = it.customer_name || "";
+  $("mmCustomerPhone").value = it.customer_phone || "";
+  $("mmOrderNo").value = it.order_number || "";
+  $("mmCaseNo").value = it.case_number || "";
+  $("mmItemDesc").value = it.item_description || "";
+  $("mmIssue").value = it.issue_summary || "";
+  $("mmArrivedDate").value = it.arrived_date || new Date().toISOString().slice(0, 10);
+  $("mmQuoteBhd").value = it.quote_bhd !== null && it.quote_bhd !== undefined ? it.quote_bhd : "";
+  $("mmApproval").value = it.approval_status || "pending_quote";
+  $("mmStatus").value = it.status || "at_workshop";
+  $("mmExitedDate").value = it.exited_date || "";
+  $("mmNotes").value = it.notes || "";
+  $("btnMmSave").textContent = `Update ${it.repair_code}`;
+  $("mmCustomerName").focus();
+};
+
+window.quickModaMallAction = async (code, patch) => {
+  const res = await fetch(`/api/workshop/${encodeURIComponent(code)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.error || "Update failed");
+    return;
+  }
+  showToast(`Updated ${code} ✓`);
+  await fetchWorkshopRepairs();
+};
+
+window.deleteModaMallRow = async (code) => {
+  if (!confirm(`Delete Moda Mall item ${code}?`)) return;
+  const res = await fetch(`/api/workshop/${encodeURIComponent(code)}`, { method: "DELETE" });
+  if (!res.ok) {
+    showToast("Delete failed");
+    return;
+  }
+  showToast(`Deleted ${code}`);
+  await fetchWorkshopRepairs();
+};
+
+async function saveWorkshopRepair() {
+  const editCode = $("mmEditId").value.trim();
+  const customer_name = $("mmCustomerName").value.trim();
+  if (!customer_name) {
+    showToast("Customer name is required.");
+    return;
+  }
+  const quoteRaw = $("mmQuoteBhd").value.trim();
+  const payload = {
+    customer_name,
+    customer_phone: $("mmCustomerPhone").value.trim(),
+    order_number: $("mmOrderNo").value.trim(),
+    case_number: $("mmCaseNo").value.trim(),
+    item_description: $("mmItemDesc").value.trim(),
+    issue_summary: $("mmIssue").value.trim(),
+    arrived_date: $("mmArrivedDate").value || new Date().toISOString().slice(0, 10),
+    quote_bhd: quoteRaw === "" ? null : parseFloat(quoteRaw),
+    approval_status: $("mmApproval").value,
+    status: $("mmStatus").value,
+    exited_date: $("mmExitedDate").value.trim(),
+    notes: $("mmNotes").value.trim(),
+  };
+
+  const url = editCode ? `/api/workshop/${encodeURIComponent(editCode)}` : "/api/workshop";
+  const method = editCode ? "PATCH" : "POST";
+  const res = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.error || "Failed to save Moda Mall item");
+    return;
+  }
+  showToast(`${editCode ? "Updated" : "Added"} ${data.item.repair_code} ✓`);
+  resetModaMallForm();
+  await fetchWorkshopRepairs();
+}
+
+function initModaMallEvents() {
+  if (!$("btnMmSave")) return;
+  resetModaMallForm();
+  $("btnMmSave").addEventListener("click", saveWorkshopRepair);
+  $("btnMmReset").addEventListener("click", resetModaMallForm);
+  $("mmSearch").addEventListener("input", fetchWorkshopRepairs);
+  $("mmFilterStatus").addEventListener("change", fetchWorkshopRepairs);
+  $("mmFilterApproval").addEventListener("change", fetchWorkshopRepairs);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
