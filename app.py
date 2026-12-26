@@ -33,22 +33,27 @@ from backend.db import (
     bulk_add_customer_followups,
     clear_sample_data,
     create_case,
+    create_workshop_repair,
     delete_case,
     delete_customer_followup,
     delete_daily_report,
+    delete_workshop_repair,
     ensure_dirs,
     get_case,
     get_case_comments,
     get_pinned_daily_fields,
     get_weekly_report_data,
+    get_workshop_repair,
     init_db,
     list_cases,
     list_customer_followups,
     list_daily_reports,
+    list_workshop_repairs,
     save_pinned_daily_fields,
     seed_reports_sample_if_empty,
     seed_sample_data_if_empty,
     update_case,
+    update_workshop_repair,
     upsert_daily_report,
 )
 from backend.exporter import (
@@ -58,12 +63,21 @@ from backend.exporter import (
     generate_weekly_report_excel_bytes,
     generate_weekly_report_pdf_bytes,
 )
-from backend.attribution import extract_phones_from_text, match_campaign_orders
+from backend.attribution import extract_phones_from_text, match_campaign_orders, normalize_bh_phone
 from backend.erp_sync import (
     DEFAULT_SYNC_FILE,
     get_sync_status,
     run_local_sync,
     save_erp_snapshot,
+)
+from backend.wa_bridge_client import (
+    wa_bridge_get_messages,
+    wa_bridge_list_groups,
+    wa_bridge_logout,
+    wa_bridge_qr_png,
+    wa_bridge_reconnect,
+    wa_bridge_request_pairing_code,
+    wa_bridge_status,
 )
 from backend.parser import (
     parse_bulk_followups,
@@ -73,6 +87,31 @@ from backend.parser import (
 
 STATIC_DIR = BASE_DIR / "static"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+
+
+def _trigger_damaged_label_sync_async(db_path: Path, phone: str) -> None:
+    """Best-effort background sync of Dilmun ERP 'damaged' label when a real case is created/updated."""
+    if db_path != DEFAULT_DB_PATH:
+        return
+    short_ph = normalize_bh_phone(str(phone or ""))
+    if len(short_ph) < 7:
+        return
+
+    def _run() -> None:
+        try:
+            open_res = list_cases({"statuses": "open"}, db_path=db_path)
+            should_have = any(
+                not c.get("is_sample")
+                and normalize_bh_phone(str(c.get("customer_phone") or "")) == short_ph
+                for c in (open_res.get("cases") or [])
+            )
+            from backend.playwright_sync import sync_damaged_label_for_phone
+
+            sync_damaged_label_for_phone(short_ph, should_have_label=should_have)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def _resolve_dashboard_password(explicit: str = "") -> str:
@@ -308,6 +347,16 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(result)
                 return
 
+            if path == "/api/workshop":
+                filters = {
+                    "search": query.get("search", [""])[0],
+                    "status": query.get("status", ["all"])[0],
+                    "approval_status": query.get("approval_status", ["all"])[0],
+                }
+                result = list_workshop_repairs(filters, db_path=self.server.db_path)
+                self._send_json(result)
+                return
+
             if path == "/api/sync/status":
                 status = get_sync_status(
                     db_path=self.server.db_path,
@@ -315,6 +364,31 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                     sync_file=self.server.sync_file,
                 )
                 self._send_json(status)
+                return
+
+            if path == "/api/wa-bridge/status":
+                self._send_json(wa_bridge_status())
+                return
+
+            if path == "/api/wa-bridge/qr.png":
+                png = wa_bridge_qr_png()
+                if not png:
+                    self._send_json({"ok": False, "error": "QR code not available right now."}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(png, "image/png")
+                return
+
+            if path == "/api/wa-bridge/groups":
+                q = query.get("q", [""])[0]
+                self._send_json(wa_bridge_list_groups(query=q))
+                return
+
+            if path == "/api/wa-bridge/messages":
+                grp = query.get("group", [""])[0]
+                q = query.get("q", [""])[0]
+                lim_raw = query.get("limit", ["25"])[0]
+                lim = int(lim_raw) if str(lim_raw).isdigit() else 25
+                self._send_json(wa_bridge_get_messages(group=grp, query=q, limit=lim))
                 return
 
             if path == "/api/daily":
@@ -588,6 +662,12 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"added_count": len(added), "followups": added}, status=HTTPStatus.CREATED)
                 return
 
+            if path == "/api/workshop":
+                body = self._read_json_body()
+                created = create_workshop_repair(body, db_path=self.server.db_path)
+                self._send_json({"item": created}, status=HTTPStatus.CREATED)
+                return
+
             if path == "/api/cases":
                 body = self._read_json_body()
                 raw_text = (body.get("raw_text") or "").strip()
@@ -605,6 +685,7 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                     if not payload.get("comments"):
                         payload["comments"] = raw_text
                 created = create_case(payload, db_path=self.server.db_path)
+                _trigger_damaged_label_sync_async(self.server.db_path, created.get("customer_phone", ""))
                 self._send_json({"case": created}, status=HTTPStatus.CREATED)
                 return
 
@@ -652,6 +733,37 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"snapshot": snap})
                 return
 
+            if path == "/api/sync/damaged-labels":
+                open_res = list_cases({"statuses": "open"}, db_path=self.server.db_path)
+                open_phones = sorted(
+                    {
+                        normalize_bh_phone(str(c.get("customer_phone") or ""))
+                        for c in (open_res.get("cases") or [])
+                        if not c.get("is_sample")
+                        and len(normalize_bh_phone(str(c.get("customer_phone") or ""))) >= 7
+                    }
+                )
+                if self.server.db_path != DEFAULT_DB_PATH:
+                    self._send_json({"ok": True, "skipped_test_db": True, "open_phones": open_phones})
+                    return
+                from backend.playwright_sync import sync_all_damaged_labels
+
+                self._send_json(sync_all_damaged_labels(open_phones))
+                return
+
+            if path == "/api/wa-bridge/pair-code":
+                body = self._read_json_body()
+                self._send_json(wa_bridge_request_pairing_code(body.get("phone", "")))
+                return
+
+            if path == "/api/wa-bridge/reconnect":
+                self._send_json(wa_bridge_reconnect())
+                return
+
+            if path == "/api/wa-bridge/logout":
+                self._send_json(wa_bridge_logout())
+                return
+
             if path == "/api/samples/clear":
                 deleted = clear_sample_data(db_path=self.server.db_path)
                 self._send_json({"deleted": deleted})
@@ -695,8 +807,18 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                 if not updated:
                     self._send_json({"error": "Case not found"}, status=HTTPStatus.NOT_FOUND)
                     return
+                _trigger_damaged_label_sync_async(self.server.db_path, updated.get("customer_phone", ""))
                 history = get_case_comments(updated["id"], db_path=self.server.db_path)
                 self._send_json({"case": updated, "comments_history": history})
+                return
+            if path.startswith("/api/workshop/"):
+                ref = path[len("/api/workshop/"):].strip("/")
+                body = self._read_json_body()
+                updated = update_workshop_repair(ref, body, db_path=self.server.db_path)
+                if not updated:
+                    self._send_json({"error": "Workshop repair item not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"item": updated})
                 return
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
         except Exception as exc:
@@ -729,6 +851,14 @@ class LaundryRequestHandler(BaseHTTPRequestHandler):
                 ok = delete_customer_followup(fid, db_path=self.server.db_path)
                 if not ok:
                     self._send_json({"error": "Follow-up not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"ok": True})
+                return
+            if path.startswith("/api/workshop/"):
+                ref = path[len("/api/workshop/"):].strip("/")
+                ok = delete_workshop_repair(ref, db_path=self.server.db_path)
+                if not ok:
+                    self._send_json({"error": "Workshop repair item not found"}, status=HTTPStatus.NOT_FOUND)
                     return
                 self._send_json({"ok": True})
                 return
