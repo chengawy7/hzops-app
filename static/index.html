@@ -205,9 +205,19 @@
                   <div>
                     <label class="field-label">Category</label>
                     <select id="manCategory">
-                      <option value="shoes">Shoes (جوتي / حذاء)</option>
-                      <option value="clothes">Clothes &amp; Others (ملابس)</option>
+                      <option value="shoes">👟 Shoes (أحذية / جواتي)</option>
+                      <option value="bags">👜 Bags &amp; Luggage (شنط / حقائب)</option>
+                      <option value="clothes">👕 Clothes &amp; Abayas (ملابس / عبايات)</option>
+                      <option value="blankets">🛏️ Blankets &amp; Bedding (بطانيات / مفارش)</option>
+                      <option value="carpets">🧶 Carpets &amp; Rugs (سجاد / زوالي)</option>
+                      <option value="caps">🧢 Caps &amp; Hats (كابات / قبعات)</option>
+                      <option value="baby_items">🍼 Baby Items &amp; Strollers (أغراض أطفال / عربات)</option>
+                      <option value="accessories">🧣 Accessories (إكسسوارات / أحزمة / ربطات)</option>
+                      <option value="curtains">🪟 Curtains &amp; Upholstery (ستائر / تنجيد)</option>
+                      <option value="others">📦 Others (أخرى)</option>
+                      <option value="custom">✏️ Custom Category (كتابة تصنيف مخصص...)</option>
                     </select>
+                    <input type="text" id="manCategoryCustom" class="hidden" dir="auto" placeholder="اكتب التصنيف..." style="margin-top:6px;" />
                   </div>
                   <div>
                     <label class="field-label">Item Description</label>
@@ -217,8 +227,16 @@
                     <label class="field-label">Issue Type</label>
                     <select id="manIssue">
                       <option value="damage">Damage (تلف)</option>
-                      <option value="loss">Loss (فقدان)</option>
+                      <option value="loss">Loss / Missing (فقدان / نقص)</option>
+                      <option value="stain">Stain / Color Bleed (بقع / تغيّر لون)</option>
+                      <option value="shrinkage">Shrinkage / Texture (انكماش / تغيّر خامة)</option>
+                      <option value="mixup">Wrong / Mixed Item (تبديل / خلط أغراض)</option>
+                      <option value="delay">Delay / Delivery (تأخير / توصيل)</option>
+                      <option value="refix">Re-service / Refix (إعادة غسيل / تصليح)</option>
+                      <option value="other">Other (أخرى)</option>
+                      <option value="custom">✏️ Custom Issue (كتابة نوع مخصص...)</option>
                     </select>
+                    <input type="text" id="manIssueCustom" class="hidden" dir="auto" placeholder="اكتب نوع المشكلة..." style="margin-top:6px;" />
                   </div>
                   <div>
                     <label class="field-label">Status</label>
@@ -337,7 +355,13 @@
             <select id="fIssue">
               <option value="all">All</option>
               <option value="damage">Damage</option>
-              <option value="loss">Loss</option>
+              <option value="loss">Loss / Missing</option>
+              <option value="stain">Stain / Color Bleed</option>
+              <option value="shrinkage">Shrinkage / Texture</option>
+              <option value="mixup">Wrong / Mixed Item</option>
+              <option value="delay">Delay / Delivery</option>
+              <option value="refix">Re-service / Refix</option>
+              <option value="other">Other</option>
             </select>
           </div>
 
@@ -346,7 +370,15 @@
             <select id="fCategory">
               <option value="all">All</option>
               <option value="shoes">Shoes</option>
-              <option value="clothes">Clothes</option>
+              <option value="bags">Bags &amp; Luggage</option>
+              <option value="clothes">Clothes &amp; Abayas</option>
+              <option value="blankets">Blankets &amp; Bedding</option>
+              <option value="carpets">Carpets &amp; Rugs</option>
+              <option value="caps">Caps &amp; Hats</option>
+              <option value="baby_items">Baby Items &amp; Strollers</option>
+              <option value="accessories">Accessories</option>
+              <option value="curtains">Curtains &amp; Upholstery</option>
+              <option value="others">Others</option>
             </select>
           </div>
 
@@ -979,15 +1011,29 @@
             <input type="text" id="detOrder" dir="ltr" />
           </div>
           <div>
-            <label class="field-label">Complaint Date</label>
+            <label class="field-label">Start Date (تاريخ البداية)</label>
             <input type="date" id="detDate" />
+          </div>
+          <div>
+            <label class="field-label">End / Closed Date (تاريخ الإغلاق)</label>
+            <input type="date" id="detClosedDate" />
           </div>
           <div>
             <label class="field-label">Category</label>
             <select id="detCategory">
-              <option value="shoes">Shoes</option>
-              <option value="clothes">Clothes</option>
+              <option value="shoes">👟 Shoes (أحذية / جواتي)</option>
+              <option value="bags">👜 Bags &amp; Luggage (شنط / حقائب)</option>
+              <option value="clothes">👕 Clothes &amp; Abayas (ملابس / عبايات)</option>
+              <option value="blankets">🛏️ Blankets &amp; Bedding (بطانيات / مفارش)</option>
+              <option value="carpets">🧶 Carpets &amp; Rugs (سجاد / زوالي)</option>
+              <option value="caps">🧢 Caps &amp; Hats (كابات / قبعات)</option>
+              <option value="baby_items">🍼 Baby Items &amp; Strollers (أغراض أطفال / عربات)</option>
+              <option value="accessories">🧣 Accessories (إكسسوارات / أحزمة / ربطات)</option>
+              <option value="curtains">🪟 Curtains &amp; Upholstery (ستائر / تنجيد)</option>
+              <option value="others">📦 Others (أخرى)</option>
+              <option value="custom">✏️ Custom Category (كتابة تصنيف مخصص...)</option>
             </select>
+            <input type="text" id="detCategoryCustom" class="hidden" dir="auto" placeholder="اكتب التصنيف..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Item Description</label>
@@ -996,9 +1042,17 @@
           <div>
             <label class="field-label">Issue Type</label>
             <select id="detIssue">
-              <option value="damage">Damage</option>
-              <option value="loss">Loss</option>
+              <option value="damage">Damage (تلف)</option>
+              <option value="loss">Loss / Missing (فقدان / نقص)</option>
+              <option value="stain">Stain / Color Bleed (بقع / تغيّر لون)</option>
+              <option value="shrinkage">Shrinkage / Texture (انكماش / تغيّر خامة)</option>
+              <option value="mixup">Wrong / Mixed Item (تبديل / خلط أغراض)</option>
+              <option value="delay">Delay / Delivery (تأخير / توصيل)</option>
+              <option value="refix">Re-service / Refix (إعادة غسيل / تصليح)</option>
+              <option value="other">Other (أخرى)</option>
+              <option value="custom">✏️ Custom Issue (كتابة نوع مخصص...)</option>
             </select>
+            <input type="text" id="detIssueCustom" class="hidden" dir="auto" placeholder="اكتب نوع المشكلة..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Status</label>
@@ -1011,14 +1065,16 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Resolution</label>
+            <label class="field-label">Resolution (اختياري)</label>
             <select id="detResolution">
-              <option value="none">—</option>
-              <option value="repaired">Repaired</option>
-              <option value="compensated">Compensated</option>
-              <option value="found">Found</option>
+              <option value="none">— (فارغ / بدون تحديد)</option>
+              <option value="repaired">Repaired (تم التصليح)</option>
+              <option value="compensated">Compensated (تم التعويض)</option>
+              <option value="found">Found (تم العثور على القطعة)</option>
               <option value="rejected_preexisting">Not Laundry Fault</option>
+              <option value="custom">Custom Text (كتابة مخصصة...)</option>
             </select>
+            <input type="text" id="detResolutionCustom" class="hidden" dir="auto" placeholder="اكتب السبب بحرية أو اتركه فارغاً..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Cost (BHD)</label>
@@ -1065,14 +1121,27 @@
       </div>
       <div class="modal-body">
         <div class="form-stack">
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label">Start Date (تاريخ البداية)</label>
+              <input type="date" id="closeStartDate" />
+            </div>
+            <div>
+              <label class="field-label">Closed Date (تاريخ الإغلاق)</label>
+              <input type="date" id="closeDate" />
+            </div>
+          </div>
           <div>
-            <label class="field-label">Resolution</label>
+            <label class="field-label">Resolution (اختياري)</label>
             <select id="closeResolution">
+              <option value="none">— (فارغ / بدون كلام)</option>
               <option value="repaired">Repaired (تم التصليح)</option>
               <option value="compensated">Compensated (تم التعويض)</option>
               <option value="found">Found (تم العثور على القطعة)</option>
               <option value="rejected_preexisting">Rejected — Not Laundry Fault</option>
+              <option value="custom">Custom Text (كتابة مخصصة...)</option>
             </select>
+            <input type="text" id="closeResolutionCustom" class="hidden" dir="auto" placeholder="اكتب سبب الإغلاق بحرية أو اتركه فارغاً..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Final Cost (BHD)</label>
@@ -1170,16 +1239,30 @@
               <label class="field-label">Issue Type</label>
               <select id="expIssue">
                 <option value="all">All</option>
-                <option value="damage">Damage Only</option>
-                <option value="loss">Loss Only</option>
+                <option value="damage">Damage</option>
+                <option value="loss">Loss / Missing</option>
+                <option value="stain">Stain / Color Bleed</option>
+                <option value="shrinkage">Shrinkage / Texture</option>
+                <option value="mixup">Wrong / Mixed Item</option>
+                <option value="delay">Delay / Delivery</option>
+                <option value="refix">Re-service / Refix</option>
+                <option value="other">Other</option>
               </select>
             </div>
             <div>
               <label class="field-label">Category</label>
               <select id="expCategory">
                 <option value="all">All</option>
-                <option value="shoes">Shoes Only</option>
-                <option value="clothes">Clothes Only</option>
+                <option value="shoes">Shoes</option>
+                <option value="bags">Bags &amp; Luggage</option>
+                <option value="clothes">Clothes &amp; Abayas</option>
+                <option value="blankets">Blankets &amp; Bedding</option>
+                <option value="carpets">Carpets &amp; Rugs</option>
+                <option value="caps">Caps &amp; Hats</option>
+                <option value="baby_items">Baby Items &amp; Strollers</option>
+                <option value="accessories">Accessories</option>
+                <option value="curtains">Curtains &amp; Upholstery</option>
+                <option value="others">Others</option>
               </select>
             </div>
           </div>
