@@ -33,21 +33,42 @@ STATUS_LABELS = {
 
 ISSUE_LABELS = {
     "damage": "Damage",
-    "loss": "Loss",
+    "loss": "Loss / Missing",
+    "stain": "Stain / Color Bleed",
+    "shrinkage": "Shrinkage / Texture",
+    "mixup": "Wrong / Mixed Item",
+    "delay": "Delay / Delivery",
+    "refix": "Re-service / Refix",
+    "other": "Other",
 }
 
 CATEGORY_LABELS = {
     "shoes": "Shoes",
-    "clothes": "Clothes",
+    "bags": "Bags & Luggage",
+    "clothes": "Clothes & Abayas",
+    "blankets": "Blankets & Bedding",
+    "carpets": "Carpets & Rugs",
+    "caps": "Caps & Hats",
+    "baby_items": "Baby Items & Strollers",
+    "accessories": "Accessories",
+    "curtains": "Curtains & Upholstery",
+    "others": "Others",
 }
 
 RESOLUTION_LABELS = {
-    "none": "—",
+    "none": "",
     "repaired": "Repaired",
     "compensated": "Compensated",
     "found": "Found",
     "rejected_preexisting": "Not Laundry Fault",
 }
+
+
+def format_resolution_label(resolution_type: str | None) -> str:
+    raw = str(resolution_type or "").strip()
+    if not raw or raw == "none":
+        return ""
+    return RESOLUTION_LABELS.get(raw, raw)
 
 WORKSHOP_APPROVAL_LABELS = {
     "pending_quote": "Awaiting Quote",
@@ -243,7 +264,9 @@ def enrich_case_sla(case_dict: dict[str, Any], today_date: date | None = None) -
     row["status_label"] = STATUS_LABELS.get(status, status)
     row["issue_label"] = ISSUE_LABELS.get(row.get("issue_type", "damage"), row.get("issue_type", ""))
     row["category_label"] = CATEGORY_LABELS.get(row.get("item_category", "shoes"), row.get("item_category", ""))
-    row["resolution_label"] = RESOLUTION_LABELS.get(row.get("resolution_type", "none"), "—")
+    raw_res = str(row.get("resolution_type") or "").strip()
+    row["resolution_type"] = raw_res if raw_res else "none"
+    row["resolution_label"] = format_resolution_label(row["resolution_type"])
     row["is_active"] = status in ACTIVE_STATUSES
 
     if status in ACTIVE_STATUSES:
@@ -318,21 +341,15 @@ def create_case(payload: dict[str, Any], db_path: Path | None = None) -> dict[st
     elif status in ACTIVE_STATUSES:
         closed_date = None
 
-    item_category = payload.get("item_category") or "shoes"
-    if item_category not in ("shoes", "clothes"):
-        item_category = "shoes"
+    item_category = str(payload.get("item_category") or "shoes").strip() or "shoes"
 
-    issue_type = payload.get("issue_type") or "damage"
-    if issue_type not in ("damage", "loss"):
-        issue_type = "damage"
+    issue_type = str(payload.get("issue_type") or "damage").strip() or "damage"
 
     fault_source = payload.get("fault_source") or "pending_check"
     if fault_source not in ("pending_check", "our_fault", "pre_existing"):
         fault_source = "pending_check"
 
-    resolution_type = payload.get("resolution_type") or "none"
-    if resolution_type not in ("none", "repaired", "compensated", "found", "rejected_preexisting"):
-        resolution_type = "none"
+    resolution_type = str(payload.get("resolution_type") or "none").strip() or "none"
 
     try:
         cost_bhd = round(max(0.0, float(payload.get("cost_bhd") or 0.0)), 3)
@@ -483,6 +500,9 @@ def update_case(
             fields_to_set["due_date"] = compute_due_date(iso)
         elif key == "closed_date":
             fields_to_set["closed_date"] = str(val)[:10] if val else None
+        elif key == "resolution_type":
+            clean_res = str(val).strip() if val is not None else ""
+            fields_to_set["resolution_type"] = clean_res if clean_res else "none"
         else:
             fields_to_set[key] = str(val).strip() if val is not None else ""
 
@@ -602,12 +622,12 @@ def build_filter_summary(filters: dict[str, Any], today: date | None = None) -> 
             parts.append("Status: " + ", ".join(STATUS_LABELS.get(s, s) for s in st_list))
 
     issue_type = (filters.get("issue_type") or "all").strip()
-    if issue_type in ISSUE_LABELS:
-        parts.append(f"Issue: {ISSUE_LABELS[issue_type]}")
+    if issue_type and issue_type != "all":
+        parts.append(f"Issue: {ISSUE_LABELS.get(issue_type, issue_type)}")
 
     cat = (filters.get("item_category") or "all").strip()
-    if cat in CATEGORY_LABELS:
-        parts.append(f"Category: {CATEGORY_LABELS[cat]}")
+    if cat and cat != "all":
+        parts.append(f"Category: {CATEGORY_LABELS.get(cat, cat)}")
 
     alert = (filters.get("alert_filter") or "all").strip()
     alert_map = {
@@ -679,9 +699,9 @@ def list_cases(
 
         if allowed_statuses is not None and c["status"] not in allowed_statuses:
             continue
-        if issue_type in ("damage", "loss") and c["issue_type"] != issue_type:
+        if issue_type and issue_type != "all" and c["issue_type"] != issue_type:
             continue
-        if item_category in ("shoes", "clothes") and c["item_category"] != item_category:
+        if item_category and item_category != "all" and c["item_category"] != item_category:
             continue
 
         if alert_filter == "angry" and not c["is_angry"]:
