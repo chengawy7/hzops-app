@@ -1232,6 +1232,236 @@ function initEvents() {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // In-Browser Photo Editor (Crop + Freehand Pen Draw + Undo + Save)
+  // -------------------------------------------------------------------------
+  const pe = {
+    field: null,
+    tool: "draw",
+    drawing: false,
+    startX: 0,
+    startY: 0,
+    cropRect: null,
+    history: [],
+    origDataUrl: null,
+  };
+
+  function peCanvasCoords(e) {
+    const cv = $("photoEditorCanvas");
+    const rect = cv.getBoundingClientRect();
+    const scaleX = cv.width / rect.width;
+    const scaleY = cv.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  }
+
+  function pePushHistory() {
+    const cv = $("photoEditorCanvas");
+    pe.history.push(cv.toDataURL("image/png"));
+    if (pe.history.length > 15) pe.history.shift();
+  }
+
+  function peRestoreDataUrl(dataUrl, cb) {
+    const cv = $("photoEditorCanvas");
+    const ctx = cv.getContext("2d");
+    const img = new Image();
+    img.onload = () => {
+      cv.width = img.width;
+      cv.height = img.height;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0);
+      if (cb) cb();
+    };
+    img.src = dataUrl;
+  }
+
+  function peSetTool(tool) {
+    pe.tool = tool;
+    pe.cropRect = null;
+    $("peToolDraw").className = tool === "draw" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary-outline";
+    $("peToolCrop").className = tool === "crop" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary-outline";
+    $("peApplyCrop").classList.add("hidden");
+    if (pe.history.length) peRestoreDataUrl(pe.history[pe.history.length - 1]);
+  }
+
+  function openPhotoEditor(field) {
+    const c = state.currentDetailCase;
+    if (!c || !c[field]) {
+      showToast("No photo in this slot to edit.");
+      return;
+    }
+    pe.field = field;
+    pe.history = [];
+    pe.cropRect = null;
+    $("peTitle").textContent = field === "before_image" ? "✏️ Edit Before Photo" : "✏️ Edit After Photo";
+    const cv = $("photoEditorCanvas");
+    const ctx = cv.getContext("2d");
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const maxDim = 1400;
+      let w = img.naturalWidth;
+      let h = img.naturalHeight;
+      if (Math.max(w, h) > maxDim) {
+        const sc = maxDim / Math.max(w, h);
+        w = Math.round(w * sc);
+        h = Math.round(h * sc);
+      }
+      cv.width = w;
+      cv.height = h;
+      ctx.drawImage(img, 0, 0, w, h);
+      pe.origDataUrl = cv.toDataURL("image/png");
+      pe.history = [pe.origDataUrl];
+      peSetTool("draw");
+      $("photoEditorModal").classList.remove("hidden");
+    };
+    img.onerror = () => showToast("Could not load photo for editing.");
+    img.src = `/${c[field]}?t=${Date.now()}`;
+  }
+
+  [
+    ["btnEditBefore", "before_image"],
+    ["btnEditAfter", "after_image"],
+  ].forEach(([btnId, field]) => {
+    const btn = $(btnId);
+    if (btn) btn.addEventListener("click", () => openPhotoEditor(field));
+  });
+
+  if ($("peToolDraw")) $("peToolDraw").addEventListener("click", () => peSetTool("draw"));
+  if ($("peToolCrop")) $("peToolCrop").addEventListener("click", () => peSetTool("crop"));
+  document.querySelectorAll(".pe-swatch").forEach((b) => {
+    b.addEventListener("click", () => {
+      $("peColor").value = b.dataset.color;
+      peSetTool("draw");
+    });
+  });
+
+  if ($("peUndo")) {
+    $("peUndo").addEventListener("click", () => {
+      if (pe.history.length > 1) {
+        pe.history.pop();
+        pe.cropRect = null;
+        $("peApplyCrop").classList.add("hidden");
+        peRestoreDataUrl(pe.history[pe.history.length - 1]);
+      }
+    });
+  }
+  if ($("peReset")) {
+    $("peReset").addEventListener("click", () => {
+      if (!pe.origDataUrl) return;
+      pe.history = [pe.origDataUrl];
+      pe.cropRect = null;
+      $("peApplyCrop").classList.add("hidden");
+      peRestoreDataUrl(pe.origDataUrl);
+    });
+  }
+
+  if ($("peApplyCrop")) {
+    $("peApplyCrop").addEventListener("click", () => {
+      if (!pe.cropRect || pe.cropRect.w < 10 || pe.cropRect.h < 10) return;
+      const { x, y, w, h } = pe.cropRect;
+      peRestoreDataUrl(pe.history[pe.history.length - 1], () => {
+        const cv = $("photoEditorCanvas");
+        const tmp = document.createElement("canvas");
+        tmp.width = Math.round(w);
+        tmp.height = Math.round(h);
+        tmp.getContext("2d").drawImage(cv, x, y, w, h, 0, 0, tmp.width, tmp.height);
+        cv.width = tmp.width;
+        cv.height = tmp.height;
+        cv.getContext("2d").drawImage(tmp, 0, 0);
+        pe.cropRect = null;
+        $("peApplyCrop").classList.add("hidden");
+        pePushHistory();
+        peSetTool("draw");
+      });
+    });
+  }
+
+  const peCanvas = $("photoEditorCanvas");
+  if (peCanvas) {
+    let cropBaseImg = null;
+    peCanvas.addEventListener("pointerdown", (e) => {
+      peCanvas.setPointerCapture(e.pointerId);
+      const pt = peCanvasCoords(e);
+      pe.drawing = true;
+      pe.startX = pt.x;
+      pe.startY = pt.y;
+      if (pe.tool === "draw") {
+        const ctx = peCanvas.getContext("2d");
+        ctx.strokeStyle = $("peColor").value || "#EF4444";
+        ctx.lineWidth = Math.max(2, Number($("peSize").value || 5) * (peCanvas.width / 600));
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+      } else if (pe.tool === "crop") {
+        cropBaseImg = new Image();
+        cropBaseImg.src = pe.history[pe.history.length - 1];
+      }
+    });
+
+    peCanvas.addEventListener("pointermove", (e) => {
+      if (!pe.drawing) return;
+      const pt = peCanvasCoords(e);
+      const ctx = peCanvas.getContext("2d");
+      if (pe.tool === "draw") {
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+      } else if (pe.tool === "crop" && cropBaseImg && cropBaseImg.complete) {
+        const x = Math.min(pe.startX, pt.x);
+        const y = Math.min(pe.startY, pt.y);
+        const w = Math.abs(pt.x - pe.startX);
+        const h = Math.abs(pt.y - pe.startY);
+        pe.cropRect = { x, y, w, h };
+        ctx.clearRect(0, 0, peCanvas.width, peCanvas.height);
+        ctx.drawImage(cropBaseImg, 0, 0);
+        ctx.fillStyle = "rgba(0,0,0,0.45)";
+        ctx.fillRect(0, 0, peCanvas.width, peCanvas.height);
+        if (w > 4 && h > 4) {
+          ctx.drawImage(cropBaseImg, x, y, w, h, x, y, w, h);
+          ctx.strokeStyle = "#42B7E9";
+          ctx.lineWidth = Math.max(2, peCanvas.width / 300);
+          ctx.strokeRect(x, y, w, h);
+        }
+      }
+    });
+
+    const finishPointer = () => {
+      if (!pe.drawing) return;
+      pe.drawing = false;
+      if (pe.tool === "draw") {
+        pePushHistory();
+      } else if (pe.tool === "crop" && pe.cropRect && pe.cropRect.w >= 10 && pe.cropRect.h >= 10) {
+        $("peApplyCrop").classList.remove("hidden");
+      }
+    };
+    peCanvas.addEventListener("pointerup", finishPointer);
+    peCanvas.addEventListener("pointercancel", finishPointer);
+  }
+
+  if ($("peSave")) {
+    $("peSave").addEventListener("click", async () => {
+      if (!pe.field || !state.currentDetailCase) return;
+      const cv = $("photoEditorCanvas");
+      if (pe.tool === "crop" && pe.cropRect && pe.cropRect.w >= 10 && pe.cropRect.h >= 10) {
+        $("peApplyCrop").click();
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      cv.toBlob(
+        async (blob) => {
+          if (!blob) return showToast("Failed to export edited photo");
+          const file = new File([blob], `edited_${pe.field}.jpg`, { type: "image/jpeg" });
+          await uploadDetailPhotoFile(pe.field, file);
+          $("photoEditorModal").classList.add("hidden");
+        },
+        "image/jpeg",
+        0.92
+      );
+    });
+  }
+
   $("btnAddComment").addEventListener("click", async () => {
     const c = state.currentDetailCase;
     const note = $("newCommentInput").value.trim();
