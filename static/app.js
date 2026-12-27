@@ -658,10 +658,10 @@ function populateDetailModal(c, history) {
 
   $("detBeforeWrap").innerHTML = c.before_image
     ? `<img src="/${escapeHtml(c.before_image)}" alt="Before" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadBefore').click()">+ Click to add Before photo</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadBefore').click()">+ Click to upload or press Ctrl+V to paste</div>`;
   $("detAfterWrap").innerHTML = c.after_image
     ? `<img src="/${escapeHtml(c.after_image)}" alt="After" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadAfter').click()">+ Click to add After photo</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadAfter').click()">+ Click to upload or press Ctrl+V to paste</div>`;
 
   $("detName").value = c.customer_name || "";
   $("detPhone").value = c.customer_phone || "";
@@ -1059,28 +1059,104 @@ function initEvents() {
     });
   });
 
+  async function uploadDetailPhotoFile(field, file) {
+    if (!file || !state.currentDetailCase) return;
+    try {
+      showToast("Uploading photo...");
+      const path = await uploadImageFile(file);
+      const res = await fetch(`/api/cases/${state.currentDetailCase.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [field]: path }),
+      });
+      const data = await res.json();
+      state.currentDetailCase = data.case;
+      populateDetailModal(data.case, data.comments_history || []);
+      showToast("Photo updated ✓");
+      await fetchCases();
+    } catch (err) {
+      showToast(err.message || "Failed to upload photo");
+    }
+  }
+
   ["detUploadBefore", "detUploadAfter"].forEach((id) => {
     $(id).addEventListener("change", async (e) => {
       const file = e.target.files[0];
-      if (!file || !state.currentDetailCase) return;
       const field = id === "detUploadBefore" ? "before_image" : "after_image";
-      try {
-        const path = await uploadImageFile(file);
-        const res = await fetch(`/api/cases/${state.currentDetailCase.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ [field]: path }),
-        });
-        const data = await res.json();
-        state.currentDetailCase = data.case;
-        populateDetailModal(data.case, data.comments_history || []);
-        showToast("Photo updated ✓");
-        await fetchCases();
-      } catch (err) {
-        showToast(err.message);
-      }
+      await uploadDetailPhotoFile(field, file);
       e.target.value = "";
     });
+  });
+
+  async function pasteImageFromClipboard(field) {
+    if (!state.currentDetailCase) return;
+    if (navigator.clipboard && navigator.clipboard.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.includes("png") ? "png" : "jpg";
+            const file = new File([blob], `pasted_${field}.${ext}`, { type: imgType });
+            await uploadDetailPhotoFile(field, file);
+            return;
+          }
+        }
+        showToast("No image found in clipboard — copy a photo first.");
+        return;
+      } catch (err) {
+        // Fallback to Ctrl+V instruction
+      }
+    }
+    const targetWrap = field === "before_image" ? $("detBeforeWrap") : $("detAfterWrap");
+    if (targetWrap) targetWrap.focus();
+    showToast("Click the photo box and press Ctrl+V to paste.");
+  }
+
+  [
+    ["btnPasteBefore", "before_image"],
+    ["btnPasteAfter", "after_image"],
+  ].forEach(([btnId, field]) => {
+    const btn = $(btnId);
+    if (btn) btn.addEventListener("click", () => pasteImageFromClipboard(field));
+  });
+
+  [
+    ["detBeforeWrap", "before_image"],
+    ["detAfterWrap", "after_image"],
+  ].forEach(([wrapId, field]) => {
+    const el = $(wrapId);
+    if (!el) return;
+    el.addEventListener("paste", async (e) => {
+      const items = (e.clipboardData || window.clipboardData)?.items || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith("image/")) {
+          e.preventDefault();
+          const file = it.getAsFile();
+          if (file) await uploadDetailPhotoFile(field, file);
+          return;
+        }
+      }
+    });
+  });
+
+  document.addEventListener("paste", async (e) => {
+    if ($("detailModal").classList.contains("hidden") || !state.currentDetailCase) return;
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    if (active === $("detBeforeWrap") || active === $("detAfterWrap")) return;
+    const items = (e.clipboardData || window.clipboardData)?.items || [];
+    for (const it of items) {
+      if (it.type && it.type.startsWith("image/")) {
+        e.preventDefault();
+        const file = it.getAsFile();
+        const c = state.currentDetailCase;
+        const field = !c.after_image ? "after_image" : !c.before_image ? "before_image" : "after_image";
+        if (file) await uploadDetailPhotoFile(field, file);
+        return;
+      }
+    }
   });
 
   [
