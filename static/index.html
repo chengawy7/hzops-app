@@ -956,10 +956,13 @@
           <div class="compare-box">
             <div class="compare-head">
               <span class="badge-before">Before Wash</span>
-              <label class="upload-mini-btn">
-                Replace Photo
-                <input type="file" id="detUploadBefore" accept="image/*" hidden />
-              </label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <label class="upload-mini-btn">
+                  📤 Upload / Replace
+                  <input type="file" id="detUploadBefore" accept="image/*" hidden />
+                </label>
+                <button type="button" id="btnRemoveBefore" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;">🗑️</button>
+              </div>
             </div>
             <div class="compare-img-wrap" id="detBeforeWrap"></div>
           </div>
@@ -967,13 +970,19 @@
           <div class="compare-box">
             <div class="compare-head">
               <span class="badge-after">After Wash</span>
-              <label class="upload-mini-btn">
-                Replace Photo
-                <input type="file" id="detUploadAfter" accept="image/*" hidden />
-              </label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <label class="upload-mini-btn">
+                  📤 Upload / Replace
+                  <input type="file" id="detUploadAfter" accept="image/*" hidden />
+                </label>
+                <button type="button" id="btnRemoveAfter" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;">🗑️</button>
+              </div>
             </div>
             <div class="compare-img-wrap" id="detAfterWrap"></div>
           </div>
+        </div>
+        <div style="text-align:center;margin-top:6px;">
+          <button type="button" id="btnSwapPhotos" class="btn btn-sm btn-ghost">⇄ Swap Before &amp; After Photos (تبديل الصورتين)</button>
         </div>
 
         <!-- Editable Fields -->
