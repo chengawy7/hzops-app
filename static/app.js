@@ -322,14 +322,22 @@ function setEntryMode(mode) {
 // Image Upload (Browse, Drag-Drop, and Ctrl+V Clipboard Paste)
 // ---------------------------------------------------------------------------
 async function uploadImageFile(file) {
-  const res = await fetch(`/api/upload?filename=${encodeURIComponent(file.name || "pasted.png")}`, {
+  const buf = await file.arrayBuffer();
+  if (!buf || !buf.byteLength) {
+    throw new Error("Empty image file");
+  }
+  const fname = file.name || "pasted.png";
+  const res = await fetch(`/api/upload?filename=${encodeURIComponent(fname)}`, {
     method: "POST",
-    headers: { "X-Filename": encodeURIComponent(file.name || "pasted.png") },
-    body: file,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Filename": encodeURIComponent(fname),
+    },
+    body: buf,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || "Failed to upload photo");
+    throw new Error(err.error || `Failed to upload photo (HTTP ${res.status})`);
   }
   const data = await res.json();
   return data.path;
@@ -658,10 +666,10 @@ function populateDetailModal(c, history) {
 
   $("detBeforeWrap").innerHTML = c.before_image
     ? `<img src="/${escapeHtml(c.before_image)}" alt="Before" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadBefore').click()">+ Click to upload or press Ctrl+V to paste</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadBefore').click()">+ Drop image, click to upload, or Ctrl+V</div>`;
   $("detAfterWrap").innerHTML = c.after_image
     ? `<img src="/${escapeHtml(c.after_image)}" alt="After" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadAfter').click()">+ Click to upload or press Ctrl+V to paste</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadAfter').click()">+ Drop image, click to upload, or Ctrl+V</div>`;
 
   $("detName").value = c.customer_name || "";
   $("detPhone").value = c.customer_phone || "";
@@ -1137,6 +1145,26 @@ function initEvents() {
           if (file) await uploadDetailPhotoFile(field, file);
           return;
         }
+      }
+    });
+    el.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      el.style.outline = "2px dashed #42B7E9";
+      el.style.background = "#F0F9FF";
+    });
+    el.addEventListener("dragleave", () => {
+      el.style.outline = "";
+      el.style.background = "";
+    });
+    el.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      el.style.outline = "";
+      el.style.background = "";
+      const file = e.dataTransfer?.files?.[0];
+      if (file && file.type && file.type.startsWith("image/")) {
+        await uploadDetailPhotoFile(field, file);
+      } else if (file) {
+        await uploadDetailPhotoFile(field, file);
       }
     });
   });
