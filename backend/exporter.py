@@ -28,6 +28,7 @@ from backend.db import (
     RESOLUTION_LABELS,
     STATUS_LABELS,
     format_bhd,
+    format_resolution_label,
 )
 
 _FONTS_REGISTERED = False
@@ -221,7 +222,7 @@ def generate_excel_bytes(
             c.get("due_date", ""),
             c.get("sla_label", ""),
             STATUS_LABELS.get(c.get("status", ""), c.get("status", "")),
-            RESOLUTION_LABELS.get(c.get("resolution_type", "none"), "—"),
+            format_resolution_label(c.get("resolution_type")) or "—",
             float(c.get("cost_bhd") or 0.0),
             priority_str,
         ]
@@ -507,12 +508,13 @@ def generate_pdf_bytes(
         if case.get("is_angry"):
             cust_text += "\n[متضايق - Angry]"
 
-        item_text = case.get("item_description") or CATEGORY_LABELS.get(case.get("item_category", ""), "")
-        item_text += f"\n{ISSUE_LABELS.get(case.get('issue_type', ''), '')}"
+        item_text = case.get("item_description") or CATEGORY_LABELS.get(case.get("item_category", ""), case.get("item_category", ""))
+        item_text += f"\n{ISSUE_LABELS.get(case.get('issue_type', ''), case.get('issue_type', ''))}"
 
         status_text = STATUS_LABELS.get(case.get("status", ""), case.get("status", ""))
-        if case.get("resolution_type") and case["resolution_type"] != "none":
-            status_text += f"\n{RESOLUTION_LABELS.get(case['resolution_type'], '')}"
+        res_lbl = format_resolution_label(case.get("resolution_type"))
+        if res_lbl:
+            status_text += f"\n{res_lbl}"
 
         if include_comments:
             row_cells = [
@@ -656,10 +658,10 @@ def generate_single_case_pdf_bytes(
     info_rows = [
         ("اسم الزبون (Customer):", case.get("customer_name", ""), "رقم التلفون (Phone):", case.get("customer_phone") or "—"),
         ("رقم الحالة (Case #):", case.get("case_number", ""), "رقم الأوردر (Order #):", case.get("order_number") or "—"),
-        ("نوع القطعة (Category):", CATEGORY_LABELS.get(case.get("item_category", ""), ""), "وصف القطعة (Item):", case.get("item_description") or "—"),
-        ("نوع المشكلة (Issue):", ISSUE_LABELS.get(case.get("issue_type", ""), ""), "الحالة (Status):", STATUS_LABELS.get(case.get("status", ""), "")),
-        ("تاريخ الشكوى:", case.get("complaint_date", ""), "الموعد الأقصى (21 يوم):", case.get("due_date", "")),
-        ("طريقة الحل:", RESOLUTION_LABELS.get(case.get("resolution_type", "none"), "—"), "التكلفة (Cost BHD):", format_bhd(case.get("cost_bhd", 0))),
+        ("نوع القطعة (Category):", CATEGORY_LABELS.get(case.get("item_category", ""), case.get("item_category", "")), "وصف القطعة (Item):", case.get("item_description") or "—"),
+        ("نوع المشكلة (Issue):", ISSUE_LABELS.get(case.get("issue_type", ""), case.get("issue_type", "")), "الحالة (Status):", STATUS_LABELS.get(case.get("status", ""), "")),
+        ("تاريخ البداية:", case.get("complaint_date", ""), "تاريخ الإغلاق / الموعد:", case.get("closed_date") or case.get("due_date", "")),
+        ("طريقة الحل:", format_resolution_label(case.get("resolution_type")) or "—", "التكلفة (Cost BHD):", format_bhd(case.get("cost_bhd", 0))),
     ]
     box_h = len(info_rows) * 22 + 14
     c.setFillColor(colors.HexColor("#F8FAFC"))
