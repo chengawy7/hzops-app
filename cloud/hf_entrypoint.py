@@ -123,7 +123,7 @@ def backup_changed_files_once() -> None:
     if not (HF_TOKEN and HF_DATA_REPO):
         return
     try:
-        from huggingface_hub import HfApi
+        from huggingface_hub import CommitOperationAdd, HfApi
 
         api = HfApi(token=HF_TOKEN)
         candidates: list[tuple[Path, str]] = []
@@ -146,22 +146,30 @@ def backup_changed_files_once() -> None:
                     rel = wf.relative_to(DATA_DIR).as_posix()
                     candidates.append((wf, rel))
 
-        uploaded = 0
+        changed: list[tuple[Path, str, str]] = []
         for local_p, remote_p in candidates:
-            digest = _file_sha256(local_p)
+            try:
+                digest = _file_sha256(local_p)
+            except OSError:
+                continue
             if _LAST_HASHES.get(remote_p) == digest:
                 continue
-            api.upload_file(
-                path_or_fileobj=str(local_p),
-                path_in_repo=remote_p,
+            changed.append((local_p, remote_p, digest))
+
+        if changed:
+            ops = [
+                CommitOperationAdd(path_in_repo=remote_p, path_or_fileobj=str(local_p))
+                for local_p, remote_p, _ in changed
+            ]
+            api.create_commit(
                 repo_id=HF_DATA_REPO,
                 repo_type="dataset",
-                commit_message=f"Auto-backup {remote_p}",
+                operations=ops,
+                commit_message=f"Auto-backup {len(changed)} file(s)",
             )
-            _LAST_HASHES[remote_p] = digest
-            uploaded += 1
-        if uploaded:
-            print(f"[HF] Backed up {uploaded} updated file(s) to private dataset.")
+            for _, remote_p, digest in changed:
+                _LAST_HASHES[remote_p] = digest
+            print(f"[HF] Backed up {len(changed)} updated file(s) in 1 commit.")
     except Exception as exc:
         print(f"[HF] Auto-backup warning: {exc}")
 
