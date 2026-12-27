@@ -205,19 +205,13 @@
                   <div>
                     <label class="field-label">Category</label>
                     <select id="manCategory">
-                      <option value="shoes">👟 Shoes (أحذية / جواتي)</option>
-                      <option value="bags">👜 Bags &amp; Luggage (شنط / حقائب)</option>
-                      <option value="clothes">👕 Clothes &amp; Abayas (ملابس / عبايات)</option>
-                      <option value="blankets">🛏️ Blankets &amp; Bedding (بطانيات / مفارش)</option>
-                      <option value="carpets">🧶 Carpets &amp; Rugs (سجاد / زوالي)</option>
-                      <option value="caps">🧢 Caps &amp; Hats (كابات / قبعات)</option>
-                      <option value="baby_items">🍼 Baby Items &amp; Strollers (أغراض أطفال / عربات)</option>
-                      <option value="accessories">🧣 Accessories (إكسسوارات / أحزمة / ربطات)</option>
-                      <option value="curtains">🪟 Curtains &amp; Upholstery (ستائر / تنجيد)</option>
+                      <option value="shoes">👟 Shoes (أحذية)</option>
+                      <option value="clothes">👕 Clothes (ملابس)</option>
+                      <option value="bags">👜 Bags (حقائب)</option>
+                      <option value="baby_items">🍼 Strollers / Baby (عربات أطفال)</option>
+                      <option value="curtains">🪟 Curtains &amp; Bedding (ستائر ومفارش)</option>
                       <option value="others">📦 Others (أخرى)</option>
-                      <option value="custom">✏️ Custom Category (كتابة تصنيف مخصص...)</option>
                     </select>
-                    <input type="text" id="manCategoryCustom" class="hidden" dir="auto" placeholder="اكتب التصنيف..." style="margin-top:6px;" />
                   </div>
                   <div>
                     <label class="field-label">Item Description</label>
@@ -227,25 +221,19 @@
                     <label class="field-label">Issue Type</label>
                     <select id="manIssue">
                       <option value="damage">Damage (تلف)</option>
-                      <option value="loss">Loss / Missing (فقدان / نقص)</option>
-                      <option value="stain">Stain / Color Bleed (بقع / تغيّر لون)</option>
-                      <option value="shrinkage">Shrinkage / Texture (انكماش / تغيّر خامة)</option>
-                      <option value="mixup">Wrong / Mixed Item (تبديل / خلط أغراض)</option>
-                      <option value="delay">Delay / Delivery (تأخير / توصيل)</option>
-                      <option value="refix">Re-service / Refix (إعادة غسيل / تصليح)</option>
+                      <option value="loss">Loss (فقدان)</option>
                       <option value="other">Other (أخرى)</option>
-                      <option value="custom">✏️ Custom Issue (كتابة نوع مخصص...)</option>
                     </select>
-                    <input type="text" id="manIssueCustom" class="hidden" dir="auto" placeholder="اكتب نوع المشكلة..." style="margin-top:6px;" />
                   </div>
                   <div>
                     <label class="field-label">Status</label>
                     <select id="manStatus">
-                      <option value="pending">Pending</option>
-                      <option value="under_repair">Under Repair</option>
-                      <option value="awaiting_compensation">Compensation</option>
-                      <option value="closed">Closed</option>
-                      <option value="rejected">Rejected</option>
+                      <option value="pending">At Laundry (في المغسلة)</option>
+                      <option value="under_repair">Sent to Moda Mall (راحت لمودا مول)</option>
+                      <option value="returned_from_modamall">Returned from Moda Mall (رجعت من مودا مول)</option>
+                      <option value="awaiting_compensation">Compensation (تعويض)</option>
+                      <option value="closed">Finished / Delivered (وصلت للعميل)</option>
+                      <option value="rejected">Rejected (مرفوضة)</option>
                     </select>
                   </div>
                   <div>
@@ -341,12 +329,13 @@
             <label class="field-label">Status</label>
             <select id="fStatus">
               <option value="all">All Statuses</option>
-              <option value="open">Open / Pending Only</option>
-              <option value="pending">Pending</option>
-              <option value="under_repair">Under Repair</option>
-              <option value="awaiting_compensation">Compensation</option>
-              <option value="closed">Closed</option>
-              <option value="rejected">Rejected</option>
+              <option value="open">Open Only</option>
+              <option value="pending">At Laundry (في المغسلة)</option>
+              <option value="under_repair">Sent to Moda Mall (في مودا مول)</option>
+              <option value="returned_from_modamall">Returned from Moda Mall (رجعت من مودا مول)</option>
+              <option value="awaiting_compensation">Compensation (تعويض)</option>
+              <option value="closed">Finished / Delivered (منتهية)</option>
+              <option value="rejected">Rejected (مرفوضة)</option>
             </select>
           </div>
 
@@ -355,12 +344,7 @@
             <select id="fIssue">
               <option value="all">All</option>
               <option value="damage">Damage</option>
-              <option value="loss">Loss / Missing</option>
-              <option value="stain">Stain / Color Bleed</option>
-              <option value="shrinkage">Shrinkage / Texture</option>
-              <option value="mixup">Wrong / Mixed Item</option>
-              <option value="delay">Delay / Delivery</option>
-              <option value="refix">Re-service / Refix</option>
+              <option value="loss">Loss</option>
               <option value="other">Other</option>
             </select>
           </div>
@@ -370,14 +354,10 @@
             <select id="fCategory">
               <option value="all">All</option>
               <option value="shoes">Shoes</option>
-              <option value="bags">Bags &amp; Luggage</option>
-              <option value="clothes">Clothes &amp; Abayas</option>
-              <option value="blankets">Blankets &amp; Bedding</option>
-              <option value="carpets">Carpets &amp; Rugs</option>
-              <option value="caps">Caps &amp; Hats</option>
-              <option value="baby_items">Baby Items &amp; Strollers</option>
-              <option value="accessories">Accessories</option>
-              <option value="curtains">Curtains &amp; Upholstery</option>
+              <option value="clothes">Clothes</option>
+              <option value="bags">Bags</option>
+              <option value="baby_items">Strollers / Baby</option>
+              <option value="curtains">Curtains &amp; Bedding</option>
               <option value="others">Others</option>
             </select>
           </div>
@@ -1021,19 +1001,13 @@
           <div>
             <label class="field-label">Category</label>
             <select id="detCategory">
-              <option value="shoes">👟 Shoes (أحذية / جواتي)</option>
-              <option value="bags">👜 Bags &amp; Luggage (شنط / حقائب)</option>
-              <option value="clothes">👕 Clothes &amp; Abayas (ملابس / عبايات)</option>
-              <option value="blankets">🛏️ Blankets &amp; Bedding (بطانيات / مفارش)</option>
-              <option value="carpets">🧶 Carpets &amp; Rugs (سجاد / زوالي)</option>
-              <option value="caps">🧢 Caps &amp; Hats (كابات / قبعات)</option>
-              <option value="baby_items">🍼 Baby Items &amp; Strollers (أغراض أطفال / عربات)</option>
-              <option value="accessories">🧣 Accessories (إكسسوارات / أحزمة / ربطات)</option>
-              <option value="curtains">🪟 Curtains &amp; Upholstery (ستائر / تنجيد)</option>
+              <option value="shoes">👟 Shoes (أحذية)</option>
+              <option value="clothes">👕 Clothes (ملابس)</option>
+              <option value="bags">👜 Bags (حقائب)</option>
+              <option value="baby_items">🍼 Strollers / Baby (عربات أطفال)</option>
+              <option value="curtains">🪟 Curtains &amp; Bedding (ستائر ومفارش)</option>
               <option value="others">📦 Others (أخرى)</option>
-              <option value="custom">✏️ Custom Category (كتابة تصنيف مخصص...)</option>
             </select>
-            <input type="text" id="detCategoryCustom" class="hidden" dir="auto" placeholder="اكتب التصنيف..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Item Description</label>
@@ -1043,25 +1017,19 @@
             <label class="field-label">Issue Type</label>
             <select id="detIssue">
               <option value="damage">Damage (تلف)</option>
-              <option value="loss">Loss / Missing (فقدان / نقص)</option>
-              <option value="stain">Stain / Color Bleed (بقع / تغيّر لون)</option>
-              <option value="shrinkage">Shrinkage / Texture (انكماش / تغيّر خامة)</option>
-              <option value="mixup">Wrong / Mixed Item (تبديل / خلط أغراض)</option>
-              <option value="delay">Delay / Delivery (تأخير / توصيل)</option>
-              <option value="refix">Re-service / Refix (إعادة غسيل / تصليح)</option>
+              <option value="loss">Loss (فقدان)</option>
               <option value="other">Other (أخرى)</option>
-              <option value="custom">✏️ Custom Issue (كتابة نوع مخصص...)</option>
             </select>
-            <input type="text" id="detIssueCustom" class="hidden" dir="auto" placeholder="اكتب نوع المشكلة..." style="margin-top:6px;" />
           </div>
           <div>
             <label class="field-label">Status</label>
             <select id="detStatus">
-              <option value="pending">Pending</option>
-              <option value="under_repair">Under Repair</option>
-              <option value="awaiting_compensation">Compensation</option>
-              <option value="closed">Closed</option>
-              <option value="rejected">Rejected</option>
+              <option value="pending">At Laundry (في المغسلة)</option>
+              <option value="under_repair">Sent to Moda Mall (راحت لمودا مول)</option>
+              <option value="returned_from_modamall">Returned from Moda Mall (رجعت من مودا مول)</option>
+              <option value="awaiting_compensation">Compensation (تعويض)</option>
+              <option value="closed">Finished / Delivered (وصلت للعميل)</option>
+              <option value="rejected">Rejected (مرفوضة)</option>
             </select>
           </div>
           <div>
@@ -1240,12 +1208,7 @@
               <select id="expIssue">
                 <option value="all">All</option>
                 <option value="damage">Damage</option>
-                <option value="loss">Loss / Missing</option>
-                <option value="stain">Stain / Color Bleed</option>
-                <option value="shrinkage">Shrinkage / Texture</option>
-                <option value="mixup">Wrong / Mixed Item</option>
-                <option value="delay">Delay / Delivery</option>
-                <option value="refix">Re-service / Refix</option>
+                <option value="loss">Loss</option>
                 <option value="other">Other</option>
               </select>
             </div>
@@ -1254,14 +1217,10 @@
               <select id="expCategory">
                 <option value="all">All</option>
                 <option value="shoes">Shoes</option>
-                <option value="bags">Bags &amp; Luggage</option>
-                <option value="clothes">Clothes &amp; Abayas</option>
-                <option value="blankets">Blankets &amp; Bedding</option>
-                <option value="carpets">Carpets &amp; Rugs</option>
-                <option value="caps">Caps &amp; Hats</option>
-                <option value="baby_items">Baby Items &amp; Strollers</option>
-                <option value="accessories">Accessories</option>
-                <option value="curtains">Curtains &amp; Upholstery</option>
+                <option value="clothes">Clothes</option>
+                <option value="bags">Bags</option>
+                <option value="baby_items">Strollers / Baby</option>
+                <option value="curtains">Curtains &amp; Bedding</option>
                 <option value="others">Others</option>
               </select>
             </div>
