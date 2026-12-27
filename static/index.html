@@ -956,29 +956,31 @@
           <div class="compare-box">
             <div class="compare-head">
               <span class="badge-before">Before Wash</span>
-              <div style="display:flex;gap:6px;align-items:center;">
+              <div style="display:flex;gap:5px;align-items:center;">
                 <label class="upload-mini-btn">
-                  📤 Upload / Replace
+                  📤 Upload
                   <input type="file" id="detUploadBefore" accept="image/*" hidden />
                 </label>
-                <button type="button" id="btnRemoveBefore" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;">🗑️</button>
+                <button type="button" id="btnPasteBefore" class="btn btn-sm btn-secondary-outline" style="padding:2px 8px;font-size:11px;" title="Paste image from clipboard (Ctrl+V)">📋 Paste</button>
+                <button type="button" id="btnRemoveBefore" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;" title="Remove photo">🗑️</button>
               </div>
             </div>
-            <div class="compare-img-wrap" id="detBeforeWrap"></div>
+            <div class="compare-img-wrap" id="detBeforeWrap" tabindex="0" title="Click & press Ctrl+V to paste photo"></div>
           </div>
 
           <div class="compare-box">
             <div class="compare-head">
               <span class="badge-after">After Wash</span>
-              <div style="display:flex;gap:6px;align-items:center;">
+              <div style="display:flex;gap:5px;align-items:center;">
                 <label class="upload-mini-btn">
-                  📤 Upload / Replace
+                  📤 Upload
                   <input type="file" id="detUploadAfter" accept="image/*" hidden />
                 </label>
-                <button type="button" id="btnRemoveAfter" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;">🗑️</button>
+                <button type="button" id="btnPasteAfter" class="btn btn-sm btn-secondary-outline" style="padding:2px 8px;font-size:11px;" title="Paste image from clipboard (Ctrl+V)">📋 Paste</button>
+                <button type="button" id="btnRemoveAfter" class="btn btn-sm btn-danger-outline" style="padding:2px 8px;font-size:11px;" title="Remove photo">🗑️</button>
               </div>
             </div>
-            <div class="compare-img-wrap" id="detAfterWrap"></div>
+            <div class="compare-img-wrap" id="detAfterWrap" tabindex="0" title="Click & press Ctrl+V to paste photo"></div>
           </div>
         </div>
         <div style="text-align:center;margin-top:6px;">
