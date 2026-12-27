@@ -1008,7 +1008,7 @@ function initEvents() {
     });
   });
   $("detClosedDate").addEventListener("change", () => {
-    if ($("detClosedDate").value && ["pending", "under_repair", "awaiting_compensation"].includes($("detStatus").value)) {
+    if ($("detClosedDate").value && ["pending", "under_repair", "returned_from_modamall", "awaiting_compensation"].includes($("detStatus").value)) {
       $("detStatus").value = "closed";
     }
   });
@@ -1016,7 +1016,7 @@ function initEvents() {
     const st = $("detStatus").value;
     if ((st === "closed" || st === "rejected") && !$("detClosedDate").value) {
       $("detClosedDate").value = new Date().toISOString().slice(0, 10);
-    } else if (["pending", "under_repair", "awaiting_compensation"].includes(st)) {
+    } else if (["pending", "under_repair", "returned_from_modamall", "awaiting_compensation"].includes(st)) {
       $("detClosedDate").value = "";
     }
   });
