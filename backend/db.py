@@ -19,39 +19,31 @@ DEFAULT_DB_PATH = DATA_DIR / "laundry_hub.db"
 
 SLA_DAYS = 21
 
-ACTIVE_STATUSES = ("pending", "under_repair", "awaiting_compensation")
+ACTIVE_STATUSES = ("pending", "under_repair", "returned_from_modamall", "awaiting_compensation")
 TERMINAL_STATUSES = ("closed", "rejected")
 ALL_STATUSES = ACTIVE_STATUSES + TERMINAL_STATUSES
 
 STATUS_LABELS = {
-    "pending": "Pending",
-    "under_repair": "Under Repair",
-    "awaiting_compensation": "Compensation",
-    "closed": "Closed",
-    "rejected": "Rejected",
+    "pending": "At Laundry (في المغسلة)",
+    "under_repair": "At Moda Mall (في مودا مول)",
+    "returned_from_modamall": "Returned from Moda Mall (رجعت من مودا مول)",
+    "awaiting_compensation": "Compensation (تعويض)",
+    "closed": "Finished / Delivered (منتهية)",
+    "rejected": "Rejected (مرفوضة)",
 }
 
 ISSUE_LABELS = {
     "damage": "Damage",
-    "loss": "Loss / Missing",
-    "stain": "Stain / Color Bleed",
-    "shrinkage": "Shrinkage / Texture",
-    "mixup": "Wrong / Mixed Item",
-    "delay": "Delay / Delivery",
-    "refix": "Re-service / Refix",
+    "loss": "Loss",
     "other": "Other",
 }
 
 CATEGORY_LABELS = {
     "shoes": "Shoes",
-    "bags": "Bags & Luggage",
-    "clothes": "Clothes & Abayas",
-    "blankets": "Blankets & Bedding",
-    "carpets": "Carpets & Rugs",
-    "caps": "Caps & Hats",
-    "baby_items": "Baby Items & Strollers",
-    "accessories": "Accessories",
-    "curtains": "Curtains & Upholstery",
+    "clothes": "Clothes",
+    "bags": "Bags",
+    "baby_items": "Strollers / Baby",
+    "curtains": "Curtains & Bedding",
     "others": "Others",
 }
 
