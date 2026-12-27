@@ -658,10 +658,10 @@ function populateDetailModal(c, history) {
 
   $("detBeforeWrap").innerHTML = c.before_image
     ? `<img src="/${escapeHtml(c.before_image)}" alt="Before" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint">No Before Wash photo</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadBefore').click()">+ Click to add Before photo</div>`;
   $("detAfterWrap").innerHTML = c.after_image
     ? `<img src="/${escapeHtml(c.after_image)}" alt="After" onclick="openLightbox(${c.id})" />`
-    : `<div class="muted-hint">No After Wash photo</div>`;
+    : `<div class="muted-hint" style="cursor:pointer;" onclick="$('detUploadAfter').click()">+ Click to add After photo</div>`;
 
   $("detName").value = c.customer_name || "";
   $("detPhone").value = c.customer_phone || "";
@@ -1082,6 +1082,51 @@ function initEvents() {
       e.target.value = "";
     });
   });
+
+  [
+    ["btnRemoveBefore", "before_image"],
+    ["btnRemoveAfter", "after_image"],
+  ].forEach(([btnId, field]) => {
+    const btn = $(btnId);
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      const c = state.currentDetailCase;
+      if (!c || !c[field]) return;
+      if (!confirm("Remove this photo from the case?")) return;
+      const res = await fetch(`/api/cases/${c.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [field]: "" }),
+      });
+      if (!res.ok) return showToast("Failed to remove photo");
+      const data = await res.json();
+      state.currentDetailCase = data.case;
+      populateDetailModal(data.case, data.comments_history || []);
+      showToast("Photo removed ✓");
+      await fetchCases();
+    });
+  });
+
+  if ($("btnSwapPhotos")) {
+    $("btnSwapPhotos").addEventListener("click", async () => {
+      const c = state.currentDetailCase;
+      if (!c || (!c.before_image && !c.after_image)) return;
+      const res = await fetch(`/api/cases/${c.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          before_image: c.after_image || "",
+          after_image: c.before_image || "",
+        }),
+      });
+      if (!res.ok) return showToast("Failed to swap photos");
+      const data = await res.json();
+      state.currentDetailCase = data.case;
+      populateDetailModal(data.case, data.comments_history || []);
+      showToast("Photos swapped ✓");
+      await fetchCases();
+    });
+  }
 
   $("btnAddComment").addEventListener("click", async () => {
     const c = state.currentDetailCase;
