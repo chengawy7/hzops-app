@@ -212,8 +212,8 @@ function renderCases() {
           <td>
             <div dir="auto" style="font-weight:600;">${escapeHtml(c.item_description || c.category_label)}</div>
             <div class="tag-row">
-              <span class="mini-tag ${c.item_category === "shoes" ? "tag-shoes" : "tag-clothes"}">${c.item_category === "shoes" ? "👟 Shoes" : "👕 Clothes"}</span>
-              <span class="mini-tag ${c.issue_type === "damage" ? "tag-damage" : "tag-loss"}">${c.issue_type === "damage" ? "Damage" : "Loss"}</span>
+              ${renderCategoryBadge(c)}
+              ${renderIssueBadge(c)}
             </div>
           </td>
           <td>
@@ -226,7 +226,7 @@ function renderCases() {
             <div class="sla-wrap">
               <div class="sla-label sla-${escapeHtml(c.sla_level)}">${escapeHtml(c.sla_label)}</div>
               <div class="sla-bar"><div class="sla-fill fill-${escapeHtml(c.sla_level)}" style="width:${c.sla_progress_pct}%"></div></div>
-              <div class="sla-dates">${escapeHtml(c.complaint_date)} → ${escapeHtml(c.due_date)}</div>
+              <div class="sla-dates">${!c.is_active && c.closed_date ? `Start: ${escapeHtml(c.complaint_date)} → End: ${escapeHtml(c.closed_date)}` : `Start: ${escapeHtml(c.complaint_date)} → Due: ${escapeHtml(c.due_date)}`}</div>
             </div>
           </td>
           <td>
@@ -234,7 +234,7 @@ function renderCases() {
           </td>
           <td>
             <span class="mono" style="font-weight:700;">${escapeHtml(c.cost_bhd_formatted)}</span>
-            ${c.resolution_type !== "none" ? `<div class="order-num">${escapeHtml(c.resolution_label)}</div>` : ""}
+            ${c.resolution_label ? `<div class="order-num" dir="auto">${escapeHtml(c.resolution_label)}</div>` : ""}
           </td>
           <td>
             <div class="action-cell">
@@ -265,8 +265,8 @@ function renderCases() {
           </div>
 
           <div class="tag-row">
-            <span class="mini-tag ${c.item_category === "shoes" ? "tag-shoes" : "tag-clothes"}">${c.item_category === "shoes" ? "👟 Shoes" : "👕 Clothes"}</span>
-            <span class="mini-tag ${c.issue_type === "damage" ? "tag-damage" : "tag-loss"}">${c.issue_type === "damage" ? "Damage" : "Loss"}</span>
+            ${renderCategoryBadge(c)}
+            ${renderIssueBadge(c)}
             ${c.is_angry ? `<span class="mini-tag tag-angry">Angry</span>` : ""}
             ${c.needs_followup ? `<span class="mini-tag tag-call">Need Call</span>` : ""}
           </div>
@@ -285,6 +285,7 @@ function renderCases() {
           <div class="sla-wrap">
             <div class="sla-label sla-${escapeHtml(c.sla_level)}">${escapeHtml(c.sla_label)}</div>
             <div class="sla-bar"><div class="sla-fill fill-${escapeHtml(c.sla_level)}" style="width:${c.sla_progress_pct}%"></div></div>
+            <div class="sla-dates">${!c.is_active && c.closed_date ? `Start: ${escapeHtml(c.complaint_date)} → End: ${escapeHtml(c.closed_date)}` : `Start: ${escapeHtml(c.complaint_date)} → Due: ${escapeHtml(c.due_date)}`}</div>
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -504,9 +505,9 @@ async function handleFillManualForm() {
   $("manPhone").value = parsed.customer_phone || "";
   $("manOrder").value = parsed.order_number || "";
   $("manDate").value = parsed.complaint_date || new Date().toISOString().slice(0, 10);
-  $("manCategory").value = parsed.item_category || "shoes";
+  setSelectOrCustom("manCategory", "manCategoryCustom", STANDARD_CATEGORIES, parsed.item_category || "shoes");
   $("manItem").value = parsed.item_description || "";
-  $("manIssue").value = parsed.issue_type || "damage";
+  setSelectOrCustom("manIssue", "manIssueCustom", STANDARD_ISSUES, parsed.issue_type || "damage");
   $("manStatus").value = parsed.status || "pending";
   $("manCost").value = Number(parsed.cost_bhd || 0).toFixed(3);
   $("manAngry").checked = Boolean(parsed.is_angry);
@@ -529,9 +530,9 @@ async function handleSaveManual() {
     customer_phone: $("manPhone").value.trim(),
     order_number: $("manOrder").value.trim(),
     complaint_date: $("manDate").value || new Date().toISOString().slice(0, 10),
-    item_category: $("manCategory").value,
+    item_category: readSelectOrCustom("manCategory", "manCategoryCustom", "shoes"),
     item_description: $("manItem").value.trim(),
-    issue_type: $("manIssue").value,
+    issue_type: readSelectOrCustom("manIssue", "manIssueCustom", "damage"),
     status: $("manStatus").value,
     cost_bhd: parseFloat($("manCost").value || "0") || 0,
     is_angry: $("manAngry").checked ? 1 : 0,
@@ -583,9 +584,77 @@ async function openCaseDetail(caseId) {
   $("detailModal").classList.remove("hidden");
 }
 
+const STANDARD_RESOLUTIONS = new Set(["none", "repaired", "compensated", "found", "rejected_preexisting"]);
+const STANDARD_CATEGORIES = new Set(["shoes", "bags", "clothes", "blankets", "carpets", "caps", "baby_items", "accessories", "curtains", "others"]);
+const STANDARD_ISSUES = new Set(["damage", "loss", "stain", "shrinkage", "mixup", "delay", "refix", "other"]);
+
+const CATEGORY_ICONS = {
+  shoes: "👟",
+  bags: "👜",
+  clothes: "👕",
+  blankets: "🛏️",
+  carpets: "🧶",
+  caps: "🧢",
+  baby_items: "🍼",
+  accessories: "🧣",
+  curtains: "🪟",
+  others: "📦",
+};
+
+function renderCategoryBadge(c) {
+  const icon = CATEGORY_ICONS[c.item_category] || "📦";
+  const lbl = c.category_label || c.item_category || "Others";
+  const cls = c.item_category === "shoes" ? "tag-shoes" : "tag-clothes";
+  return `<span class="mini-tag ${cls}" dir="auto">${icon} ${escapeHtml(lbl)}</span>`;
+}
+
+function renderIssueBadge(c) {
+  const lbl = c.issue_label || c.issue_type || "Damage";
+  const cls = c.issue_type === "loss" ? "tag-loss" : "tag-damage";
+  return `<span class="mini-tag ${cls}" dir="auto">${escapeHtml(lbl)}</span>`;
+}
+
+function setSelectOrCustom(selectId, customInputId, standardSet, rawValue, fallback = "none") {
+  const val = String(rawValue || fallback).trim() || fallback;
+  const sel = $(selectId);
+  const inp = $(customInputId);
+  if (!sel || !inp) return;
+  if (standardSet.has(val)) {
+    sel.value = val;
+    inp.value = "";
+    inp.classList.add("hidden");
+  } else {
+    sel.value = "custom";
+    inp.value = val;
+    inp.classList.remove("hidden");
+  }
+}
+
+function readSelectOrCustom(selectId, customInputId, fallback = "none") {
+  const sel = $(selectId);
+  const inp = $(customInputId);
+  if (!sel) return fallback;
+  if (sel.value === "custom") {
+    const txt = (inp ? inp.value : "").trim();
+    return txt || fallback;
+  }
+  return sel.value || fallback;
+}
+
+function setResolutionFields(selectId, customInputId, rawValue) {
+  setSelectOrCustom(selectId, customInputId, STANDARD_RESOLUTIONS, rawValue, "none");
+}
+
+function readResolutionFields(selectId, customInputId) {
+  return readSelectOrCustom(selectId, customInputId, "none");
+}
+
 function populateDetailModal(c, history) {
   $("detTitle").textContent = `${c.case_number} — ${c.customer_name}`;
-  $("detSub").textContent = `21-Day Limit: ${c.sla_label}  |  Due Date: ${c.due_date}  |  Cost: ${c.cost_bhd_formatted}`;
+  const dateSummary = !c.is_active && c.closed_date
+    ? `Start: ${c.complaint_date}  →  End: ${c.closed_date}`
+    : `Start: ${c.complaint_date}  →  Due: ${c.due_date}`;
+  $("detSub").textContent = `${dateSummary}  |  ${c.sla_label}  |  Cost: ${c.cost_bhd_formatted}`;
 
   $("detBeforeWrap").innerHTML = c.before_image
     ? `<img src="/${escapeHtml(c.before_image)}" alt="Before" onclick="openLightbox(${c.id})" />`
@@ -598,11 +667,12 @@ function populateDetailModal(c, history) {
   $("detPhone").value = c.customer_phone || "";
   $("detOrder").value = c.order_number || "";
   $("detDate").value = c.complaint_date || "";
-  $("detCategory").value = c.item_category || "shoes";
+  $("detClosedDate").value = c.closed_date || "";
+  setSelectOrCustom("detCategory", "detCategoryCustom", STANDARD_CATEGORIES, c.item_category || "shoes", "shoes");
   $("detItem").value = c.item_description || "";
-  $("detIssue").value = c.issue_type || "damage";
+  setSelectOrCustom("detIssue", "detIssueCustom", STANDARD_ISSUES, c.issue_type || "damage", "damage");
   $("detStatus").value = c.status || "pending";
-  $("detResolution").value = c.resolution_type || "none";
+  setResolutionFields("detResolution", "detResolutionCustom", c.resolution_type || "none");
   $("detCost").value = Number(c.cost_bhd || 0).toFixed(3);
   $("detAngry").checked = Boolean(c.is_angry);
   $("detFollowup").checked = Boolean(c.needs_followup);
@@ -638,11 +708,12 @@ async function saveDetailChanges() {
     customer_phone: $("detPhone").value.trim(),
     order_number: $("detOrder").value.trim(),
     complaint_date: $("detDate").value,
-    item_category: $("detCategory").value,
+    closed_date: $("detClosedDate").value || null,
+    item_category: readSelectOrCustom("detCategory", "detCategoryCustom", "shoes"),
     item_description: $("detItem").value.trim(),
-    issue_type: $("detIssue").value,
+    issue_type: readSelectOrCustom("detIssue", "detIssueCustom", "damage"),
     status: $("detStatus").value,
-    resolution_type: $("detResolution").value,
+    resolution_type: readResolutionFields("detResolution", "detResolutionCustom"),
     cost_bhd: parseFloat($("detCost").value || "0") || 0,
     is_angry: $("detAngry").checked ? 1 : 0,
     needs_followup: $("detFollowup").checked ? 1 : 0,
@@ -673,7 +744,9 @@ function openQuickClose(caseId) {
   if (!c) return;
   state.currentCloseCaseId = c.id;
   $("closeModalTitle").textContent = `Close ${c.case_number} (${c.customer_name})`;
-  $("closeResolution").value = c.issue_type === "loss" ? "compensated" : "repaired";
+  $("closeStartDate").value = c.complaint_date || new Date().toISOString().slice(0, 10);
+  $("closeDate").value = c.closed_date || new Date().toISOString().slice(0, 10);
+  setResolutionFields("closeResolution", "closeResolutionCustom", "none");
   $("closeCost").value = Number(c.cost_bhd || 0).toFixed(3);
   $("closeNote").value = "";
   $("closeModal").classList.remove("hidden");
@@ -682,20 +755,28 @@ function openQuickClose(caseId) {
 async function confirmQuickClose() {
   const cid = state.currentCloseCaseId;
   if (!cid) return;
-  const resolution = $("closeResolution").value;
+  const startDate = $("closeStartDate").value;
+  const closedDate = $("closeDate").value || new Date().toISOString().slice(0, 10);
+  const resolution = readResolutionFields("closeResolution", "closeResolutionCustom");
   const cost = parseFloat($("closeCost").value || "0") || 0;
   const note = $("closeNote").value.trim();
   const status = resolution === "rejected_preexisting" ? "rejected" : "closed";
+
+  const defaultCommentParts = [`Closed (${closedDate})`];
+  if (resolution && resolution !== "none") defaultCommentParts.push(resolution);
+  if (cost > 0) defaultCommentParts.push(`Cost: ${formatBhd(cost)}`);
 
   const res = await fetch(`/api/cases/${cid}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      complaint_date: startDate || undefined,
+      closed_date: closedDate,
       status,
       resolution_type: resolution,
       cost_bhd: cost,
       needs_followup: 0,
-      comment_note: note || `Closed (${resolution}) — Cost: ${formatBhd(cost)}`,
+      comment_note: note || defaultCommentParts.join(" — "),
     }),
   });
   if (!res.ok) {
@@ -704,7 +785,7 @@ async function confirmQuickClose() {
   }
   $("closeModal").classList.add("hidden");
   $("detailModal").classList.add("hidden");
-  showToast("Case closed and cost recorded ✓");
+  showToast("Case closed ✓");
   await fetchCases();
 }
 
@@ -909,6 +990,36 @@ function initEvents() {
 
   // Detail modal buttons
   $("btnSaveDetail").addEventListener("click", saveDetailChanges);
+  [
+    ["manCategory", "manCategoryCustom"],
+    ["manIssue", "manIssueCustom"],
+    ["detCategory", "detCategoryCustom"],
+    ["detIssue", "detIssueCustom"],
+    ["detResolution", "detResolutionCustom"],
+    ["closeResolution", "closeResolutionCustom"],
+  ].forEach(([selId, inpId]) => {
+    const sel = $(selId);
+    const inp = $(inpId);
+    if (!sel || !inp) return;
+    sel.addEventListener("change", () => {
+      const isCustom = sel.value === "custom";
+      inp.classList.toggle("hidden", !isCustom);
+      if (isCustom) inp.focus();
+    });
+  });
+  $("detClosedDate").addEventListener("change", () => {
+    if ($("detClosedDate").value && ["pending", "under_repair", "awaiting_compensation"].includes($("detStatus").value)) {
+      $("detStatus").value = "closed";
+    }
+  });
+  $("detStatus").addEventListener("change", () => {
+    const st = $("detStatus").value;
+    if ((st === "closed" || st === "rejected") && !$("detClosedDate").value) {
+      $("detClosedDate").value = new Date().toISOString().slice(0, 10);
+    } else if (["pending", "under_repair", "awaiting_compensation"].includes(st)) {
+      $("detClosedDate").value = "";
+    }
+  });
   $("btnDeleteDetail").addEventListener("click", async () => {
     const c = state.currentDetailCase;
     if (!c || !confirm(`Delete ${c.case_number} permanently?`)) return;
