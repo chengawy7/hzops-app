@@ -34,6 +34,7 @@ import requests
 
 from app import import_inbox_folder
 from backend.attribution import normalize_bh_phone
+from backend.cs_knowledge import CS_PLAYBOOK_SUMMARY
 from backend.db import (
     DATA_DIR,
     DEFAULT_DB_PATH,
@@ -342,19 +343,22 @@ def _suggest_reply_for_chat(
         return {"summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
 
     qr_catalog = "\n".join(
-        f"ID={q.get('id')} | shortcut=\\{q.get('shortcut') or ''} | title={q.get('title') or ''} | preview={str(q.get('body') or '').replace(chr(10), ' ')[:95]}"
-        for q in quick_replies[:45]
+        f"ID={q.get('id')} | shortcut=\\{q.get('shortcut') or ''} | title={q.get('title') or ''} | preview={str(q.get('body') or '').replace(chr(10), ' ')[:140]}"
+        for q in quick_replies[:80]
     )
     prompt = (
-        "أنت مساعد خدمة عملاء 1991 Laundry بالبحرين.\n"
-        "اقرأ سياق المحادثة الكامل للعميل (مش آخر رسالة بس!) واختر أفضل رد مقترح من قائمة الردود الجاهزة الرسمية (Quick Replies / backslash) الموجودة تحت:\n"
-        "- لو سؤال العميل يغطيه رد جاهز (مثلاً: أسعار الأحذية/الخدمة الاقتصادية بالعربي أو الإنجليزي، أسعار الشنط/الحقائب، الكبابيس، الملاحف، أوقات العمل، التقييم، إعادة الخدمة...) اختر الـ ID الرسمي بالظبط من القائمة.\n"
-        "- **مهم جداً**: لو العميل بيسأل عن أسعار أو خدمة جديدة/بيستفسر، أضف كمان الـ ID بتاع رد **إنشاء طلب جديد من خلال الرابط / Link الطلب** كرسالة ثانية بعد الأسعار!\n"
-        "- فقط لو مفيش أي رد جاهز مناسب، سيب `qr_ids` فاضية واكتب رد قصير وودود باللهجة البحرينية في `custom_bahraini`.\n\n"
+        "أنت مساعد خدمة عملاء ذكي وخبير لـ 1991 Laundry في البحرين.\n"
+        "اقرأ سياق المحادثة الكامل للعميل بتركيز شديد (كل الرسائل فوق وتحت، ومن المرسل: [عميل] أم [1991]، وهل العميل دفع أم لسه، وهل بيسأل أم بيشكر) ثم اختر أفضل رد من قائمة الـ Quick Replies الرسمية:\n"
+        "- **الأولوية دائماً للـ Quick Replies الرسمية (`\\`)** خاصة لأوقات عمل الفروع والأسعار والروابط.\n"
+        "- **انتبه جداً لحالة الدفع**: إذا العميل أرسل إيصال دفع / صورة تحويل / قال 'تم / دفعت / حولت / paid' بعد الفاتورة -> **ممنوع** تختار رد رقم البنفت! اختر رد **'عليكم بالعافية / الله يغنيكم'** من الـ Quick Replies (أو اكتبه في `custom_bahraini`).\n"
+        "- فقط إذا العميل يسأل كيف يدفع أو لم يدفع بعد -> اختر رد رقم البنفت.\n"
+        "- إذا العميل يسأل عن أسعار أو خدمة جديدة -> اختر رد الأسعار المناسب (عربي أو إنجليزي حسب لغة العميل) + أضف رد **رابط إنشاء طلب جديد** كرسالة ثانية.\n"
+        "- فقط إذا لم يوجد أي Quick Reply مناسب، اترك `qr_ids` فاضية واكتب رد قصير وودود باللهجة البحرينية (أو الإنجليزية إذا كتب بالإنجليزية) في `custom_bahraini`.\n\n"
+        f"{CS_PLAYBOOK_SUMMARY}\n\n"
         f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
         f"=== محادثة العميل ({ch.get('name')} — {ch.get('phone')}) ===\n{ctx_blob}\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"summary": "ملخص واضح بالمصري للسياق وما يريده العميل", "qr_ids": [9, 12], "custom_bahraini": ""}'
+        '{"summary": "ملخص واضح بالمصري للسياق وما يريده العميل (مع توضيح هل دفع أم لا)", "qr_ids": [9, 12], "custom_bahraini": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
