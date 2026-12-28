@@ -34,7 +34,11 @@ import requests
 
 from app import import_inbox_folder
 from backend.attribution import normalize_bh_phone
-from backend.cs_knowledge import CS_PLAYBOOK_SUMMARY
+from backend.cs_knowledge import (
+    CS_PLAYBOOK_SUMMARY,
+    format_learned_replies_prompt,
+    record_learned_reply,
+)
 from backend.db import (
     DATA_DIR,
     DEFAULT_DB_PATH,
@@ -346,16 +350,19 @@ def _suggest_reply_for_chat(
         f"ID={q.get('id')} | shortcut=\\{q.get('shortcut') or ''} | title={q.get('title') or ''} | preview={str(q.get('body') or '').replace(chr(10), ' ')[:140]}"
         for q in quick_replies[:80]
     )
+    learned_block = format_learned_replies_prompt(max_items=20)
     prompt = (
         "أنت مساعد خدمة عملاء ذكي وخبير لـ 1991 Laundry في البحرين.\n"
         "اقرأ سياق المحادثة الكامل للعميل بتركيز شديد (كل الرسائل فوق وتحت، ومن المرسل: [عميل] أم [1991]، وهل العميل دفع أم لسه، وهل بيسأل أم بيشكر) ثم اختر أفضل رد من قائمة الـ Quick Replies الرسمية:\n"
-        "- **الأولوية دائماً للـ Quick Replies الرسمية (`\\`)** خاصة لأوقات عمل الفروع والأسعار والروابط.\n"
+        "- **الأولوية الأولى**: إذا كان يوجد رد مشابه جداً في قائمة **الردود المخصصة التي علّمك إياها حازم/مصطفى** بالأسفل، طبّقه بنفس الأسلوب والصياغة في `custom_bahraini` (واترك `qr_ids` فاضية إلا إذا كان الرد المعلّم يطابق Quick Reply رسمي).\n"
+        "- **الأولوية الثانية**: الـ Quick Replies الرسمية (`\\`) خاصة لأوقات عمل الفروع والأسعار والروابط.\n"
         "- **انتبه جداً لحالة الدفع**: إذا العميل أرسل إيصال دفع / صورة تحويل / قال 'تم / دفعت / حولت / paid' بعد الفاتورة -> **ممنوع** تختار رد رقم البنفت! اختر رد **'عليكم بالعافية / الله يغنيكم'** من الـ Quick Replies (أو اكتبه في `custom_bahraini`).\n"
         "- فقط إذا العميل يسأل كيف يدفع أو لم يدفع بعد -> اختر رد رقم البنفت.\n"
         "- إذا العميل يسأل عن أسعار أو خدمة جديدة -> اختر رد الأسعار المناسب (عربي أو إنجليزي حسب لغة العميل) + أضف رد **رابط إنشاء طلب جديد** كرسالة ثانية.\n"
-        "- فقط إذا لم يوجد أي Quick Reply مناسب، اترك `qr_ids` فاضية واكتب رد قصير وودود باللهجة البحرينية (أو الإنجليزية إذا كتب بالإنجليزية) في `custom_bahraini`.\n\n"
+        "- فقط إذا لم يوجد أي Quick Reply أو رد معلّم مناسب، اترك `qr_ids` فاضية واكتب رد قصير وودود باللهجة البحرينية (أو الإنجليزية إذا كتب بالإنجليزية) في `custom_bahraini`.\n\n"
         f"{CS_PLAYBOOK_SUMMARY}\n\n"
-        f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
+        + (f"{learned_block}\n\n" if learned_block else "")
+        + f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
         f"=== محادثة العميل ({ch.get('name')} — {ch.get('phone')}) ===\n{ctx_blob}\n\n"
         "أرجع JSON فقط بدون markdown:\n"
         '{"summary": "ملخص واضح بالمصري للسياق وما يريده العميل (مع توضيح هل دفع أم لا)", "qr_ids": [9, 12], "custom_bahraini": ""}'
@@ -448,6 +455,7 @@ def _save_wa_draft(
     customer_name: str,
     bahraini_message: str,
     messages: list[str] | None = None,
+    context_summary: str = "",
 ) -> dict[str, Any]:
     store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}})
     draft_id = uuid.uuid4().hex[:8]
@@ -462,6 +470,7 @@ def _save_wa_draft(
         "customer_name": str(customer_name or "عميل").strip(),
         "message": str(bahraini_message or "").strip() or ("\n\n---\n\n".join(msg_list)),
         "messages": msg_list,
+        "context_summary": str(context_summary or "").strip(),
         "status": "pending",
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -1078,7 +1087,10 @@ def _execute_agent_tool(
                     [
                         {"text": "✅ موافق — ابعت للعميل", "callback_data": f"send_wa_{draft['draft_id']}"},
                         {"text": "❌ إلغاء المسودة", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ]
+                    ],
+                    [
+                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
+                    ],
                 ]
             },
         }
@@ -1154,7 +1166,10 @@ def _execute_agent_tool(
                     [
                         {"text": "✅ موافق — ابعت الـ Quick Reply", "callback_data": f"send_wa_{draft['draft_id']}"},
                         {"text": "❌ إلغاء المسودة", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ]
+                    ],
+                    [
+                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
+                    ],
                 ]
             },
         }
@@ -1519,6 +1534,7 @@ def check_and_notify_new_inbox_messages(
                 ch.get("name", "عميل"),
                 combined_preview,
                 messages=sug_msgs,
+                context_summary=summary_txt,
             )
             btn_lbl = (
                 f"✅ موافق — ابعت ({len(sug_msgs)} رسائل)"
@@ -1530,7 +1546,10 @@ def check_and_notify_new_inbox_messages(
                     [
                         {"text": btn_lbl, "callback_data": f"send_wa_{draft['draft_id']}"},
                         {"text": "❌ إلغاء", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ]
+                    ],
+                    [
+                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
+                    ],
                 ]
             }
         else:
@@ -2150,6 +2169,24 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
             )
         return
 
+    if data.startswith("custom_wa_"):
+        draft_id = data.split("_", 2)[-1].strip()
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
+        draft = store.get("drafts", {}).get(draft_id)
+        if not draft or draft.get("status") != "pending":
+            api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
+            return
+        store.setdefault("awaiting_custom_wa", {})[str(chat_id)] = draft_id
+        _save_json_store(PENDING_WA_DRAFTS_PATH, store)
+        api.answer_callback(cq_id, "اكتب ردك المخصص الآن")
+        api.send_message(
+            chat_id,
+            f"✍️ اكتب الرد المخصص للعميل **{draft['customer_name']}** ({draft['phone']}) الآن (أو ابعته فويس):\n"
+            "سأقوم بحفظه وتعلّم أسلوبك لتطبيقه مع العملاء الجدد في الحالات المشابهة مستقبلاً 🧠\n"
+            "(أرسل `إلغاء` لو تراجعت).",
+        )
+        return
+
     if data.startswith("send_wa_") or data.startswith("cancel_wa_"):
         draft_id = data.split("_", 2)[-1].strip()
         store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}})
@@ -2632,6 +2669,51 @@ def run_bot_loop() -> None:
                                 api.send_message(uid, f"💬 [{sender_label} للبوت]: {text.strip()}")
                             except Exception:
                                 pass
+                # Intercept custom reply when user clicked "✍️ رد مخصص (وتعليم البوت)"
+                if text.strip():
+                    wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
+                    pending_custom_id = (wa_store.get("awaiting_custom_wa") or {}).get(str(chat_id))
+                    if pending_custom_id:
+                        custom_txt = text.strip()
+                        wa_store["awaiting_custom_wa"].pop(str(chat_id), None)
+                        if custom_txt.lower() in ("إلغاء", "الغاء", "cancel"):
+                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
+                            api.send_message(chat_id, "↩️ تم إلغاء وضع الرد المخصص.")
+                            continue
+                        cdraft = wa_store.get("drafts", {}).get(pending_custom_id)
+                        if cdraft and cdraft.get("status") == "pending":
+                            cdraft["messages"] = [custom_txt]
+                            cdraft["message"] = custom_txt
+                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
+                            ctx_text = str(cdraft.get("context_summary") or cdraft.get("customer_name") or "").strip()
+                            record_learned_reply(
+                                customer_context=ctx_text,
+                                reply_text=custom_txt,
+                                summary=ctx_text,
+                                phone=str(cdraft.get("phone") or ""),
+                                author=sender_label,
+                            )
+                            api.send_message(
+                                chat_id,
+                                f"🧠 **تم حفظ الرد وتعلّمه للحالات المشابهة مستقبلاً!**\n"
+                                f"• العميل: {cdraft['customer_name']} ({cdraft['phone']})\n"
+                                f"• ردك المخصص:\n{custom_txt}\n\n"
+                                "هل أبعثه للعميل الآن؟",
+                                reply_markup={
+                                    "inline_keyboard": [
+                                        [
+                                            {"text": "✅ موافق — ابعت للعميل", "callback_data": f"send_wa_{cdraft['draft_id']}"},
+                                            {"text": "❌ إلغاء", "callback_data": f"cancel_wa_{cdraft['draft_id']}"},
+                                        ],
+                                        [
+                                            {"text": "✍️ تعديل الرد المخصص", "callback_data": f"custom_wa_{cdraft['draft_id']}"},
+                                        ],
+                                    ]
+                                },
+                            )
+                            continue
+                        _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
+
                 _append_history("team_shared", "user", f"[{sender_label}]: {text.strip()}")
                 handle_text_message(api, chat_id, text, photo_rel=photo_rel, sender_label=sender_label, cfg=cfg)
         except KeyboardInterrupt:
