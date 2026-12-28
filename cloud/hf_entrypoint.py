@@ -43,6 +43,7 @@ TRACKED_DATA_FILES = (
     "pending_campaigns.json",
     "telegram_config.json",
     "wa_messages.json",
+    "learned_replies.json",
 )
 
 _STOP_EVENT = threading.Event()
