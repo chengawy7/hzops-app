@@ -71,6 +71,21 @@ def record_learned_reply(
     return entry
 
 
+def delete_learned_reply(index_1based: int) -> dict[str, Any] | None:
+    """Delete a learned reply by its 1-based display index."""
+    items = load_learned_replies()
+    idx = int(index_1based) - 1
+    if idx < 0 or idx >= len(items):
+        return None
+    removed = items.pop(idx)
+    LEARNED_REPLIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LEARNED_REPLIES_PATH.write_text(
+        json.dumps({"items": items}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return removed
+
+
 def format_learned_replies_prompt(max_items: int = 20) -> str:
     """Format taught replies as few-shot examples for Gemini's reply-suggestion prompt."""
     items = load_learned_replies()
