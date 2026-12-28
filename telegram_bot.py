@@ -36,7 +36,9 @@ from app import import_inbox_folder
 from backend.attribution import normalize_bh_phone
 from backend.cs_knowledge import (
     CS_PLAYBOOK_SUMMARY,
+    delete_learned_reply,
     format_learned_replies_prompt,
+    load_learned_replies,
     record_learned_reply,
 )
 from backend.db import (
@@ -365,7 +367,7 @@ def _suggest_reply_for_chat(
         + f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
         f"=== محادثة العميل ({ch.get('name')} — {ch.get('phone')}) ===\n{ctx_blob}\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"summary": "ملخص واضح بالمصري للسياق وما يريده العميل (مع توضيح هل دفع أم لا)", "qr_ids": [9, 12], "custom_bahraini": ""}'
+        '{"summary": "ملخص واضح بالمصري للسياق وما يريده العميل (مع توضيح هل دفع أم لا)", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
@@ -374,6 +376,15 @@ def _suggest_reply_for_chat(
             return {"summary": raw_out.strip() or ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
         parsed = json.loads(m.group(0))
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
+        use_learned = bool(parsed.get("use_learned"))
+        custom = str(parsed.get("custom_bahraini") or "").strip()
+        if use_learned and custom:
+            return {
+                "summary": summary,
+                "messages": [custom],
+                "qr_labels": ["🧠 رد متعلّم من حازم/مصطفى"],
+                "source": "learned",
+            }
         qr_ids = [str(x).strip() for x in (parsed.get("qr_ids") or []) if str(x).strip()]
         chosen_msgs: list[str] = []
         chosen_labels: list[str] = []
@@ -388,7 +399,6 @@ def _suggest_reply_for_chat(
                 chosen_labels.append(lbl)
         if chosen_msgs:
             return {"summary": summary, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
-        custom = str(parsed.get("custom_bahraini") or "").strip()
         if custom:
             return {"summary": summary, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
         return {"summary": summary, "messages": [], "qr_labels": [], "source": "none"}
@@ -1078,7 +1088,14 @@ def _execute_agent_tool(
         bh_msg = str(args.get("bahraini_message") or "").strip()
         if not bh_msg or (not conv_id and not phone):
             return {"ok": False, "error": "محتاج daily_num أو conv_id أو phone ونص الرسالة بالبحريني."}
-        draft = _save_wa_draft(chat_id, conv_id, phone, cname, bh_msg)
+        draft = _save_wa_draft(
+            chat_id,
+            conv_id,
+            phone,
+            cname,
+            bh_msg,
+            context_summary=str((seq_hit or {}).get("summary") or "").strip(),
+        )
         return {
             "ok": True,
             "draft": draft,
@@ -1152,7 +1169,14 @@ def _execute_agent_tool(
                 "available_shortcuts": [f"{q.get('id')}: {q.get('shortcut')} ({q.get('title')})" for q in qrs[:25]],
             }
         exact_body = str(chosen.get("body") or "").strip()
-        draft = _save_wa_draft(chat_id, conv_id, phone, cname, exact_body)
+        draft = _save_wa_draft(
+            chat_id,
+            conv_id,
+            phone,
+            cname,
+            exact_body,
+            context_summary=str((seq_hit or {}).get("summary") or "").strip(),
+        )
         return {
             "ok": True,
             "quick_reply_used": {
@@ -1522,11 +1546,13 @@ def check_and_notify_new_inbox_messages(
             f"\n🧠 السياق والملخص:\n{summary_txt}",
         ]
         reply_markup = None
+        latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
+        learn_ctx = f"{summary_txt} | رسالة العميل: {latest_in_snip}" if latest_in_snip else summary_txt
         if sug_msgs:
             lbl_str = "  +  ".join(sug_labels) if sug_labels else "رد مقترح"
             combined_preview = "\n\n---\n\n".join(sug_msgs)
             alert_lines.append(f"\n💡 الرد المقترح ({lbl_str}):\n{combined_preview[:1200]}")
-            alert_lines.append(f"\n*(اضغط موافق للإرسال أو قولّي: \"رد على {seq_num} ...\")*")
+            alert_lines.append(f"\n*(اضغط موافق للإرسال أو رد مخصص لتعليم البوت، أو قولّي: \"رد على {seq_num} ...\")*")
             draft = _save_wa_draft(
                 recipients[0],
                 ch.get("conv_id"),
@@ -1534,7 +1560,7 @@ def check_and_notify_new_inbox_messages(
                 ch.get("name", "عميل"),
                 combined_preview,
                 messages=sug_msgs,
-                context_summary=summary_txt,
+                context_summary=learn_ctx,
             )
             btn_lbl = (
                 f"✅ موافق — ابعت ({len(sug_msgs)} رسائل)"
@@ -1553,7 +1579,24 @@ def check_and_notify_new_inbox_messages(
                 ]
             }
         else:
-            alert_lines.append("\nابعتلي ردك كتابة أو فويس بالمصري وهصيغهولك باللهجة البحرينية قبل الإرسال.")
+            alert_lines.append("\nاضغط (✍️ رد مخصص) أو ابعتلي ردك كتابة/فويس وهصيغهولك وأتعلّم منه.")
+            draft = _save_wa_draft(
+                recipients[0],
+                ch.get("conv_id"),
+                ch.get("phone", ""),
+                ch.get("name", "عميل"),
+                "",
+                messages=[],
+                context_summary=learn_ctx,
+            )
+            reply_markup = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
+                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
+                    ]
+                ]
+            }
 
         out_msg = "\n".join(alert_lines)
         _append_history("team_shared", "assistant", out_msg)
@@ -2102,6 +2145,36 @@ def handle_text_message(
         api.send_message(chat_id, "تمام، بدأت محادثة جديدة من الصفر.")
         return
 
+    if lower == "/learned":
+        items = load_learned_replies()
+        if not items:
+            api.send_message(
+                chat_id,
+                "🧠 لسه مفيش ردود مخصصة متعلّمة حتى الآن.\n"
+                "لما تضغط على زر (✍️ رد مخصص وتعلم البوت) وتوافق على الإرسال، هيتحفظ هنا تلقائياً.",
+            )
+            return
+        lines = [f"🧠 **الردود المخصصة التي تعلّمها البوت ({len(items)})**:"]
+        for idx, it in enumerate(items, 1):
+            ctx = str(it.get("context") or "—").replace("\n", " ")[:90]
+            rep = str(it.get("reply") or "").replace("\n", " ")[:110]
+            lines.append(f"{idx}) [{it.get('saved_at', '')}] الحالة: {ctx}\n   💬 الرد: {rep}")
+        lines.append("\nلحذف أي رد متعلّم اكتب: `/del_learned رقم` (مثلاً `/del_learned 1`).")
+        api.send_message(chat_id, "\n".join(lines)[:3900])
+        return
+
+    if lower.startswith("/del_learned "):
+        num_str = lower.split(None, 1)[1].strip()
+        if num_str.isdigit():
+            rem = delete_learned_reply(int(num_str))
+            if rem:
+                api.send_message(chat_id, f"🗑️ تم حذف الرد المتعلّم رقم {num_str}:\n{rem.get('reply', '')[:200]}")
+            else:
+                api.send_message(chat_id, f"⚠️ مفيش رد متعلّم برقم {num_str}.")
+        else:
+            api.send_message(chat_id, "اكتب الرقم بعد الأمر، مثلاً: `/del_learned 1`")
+        return
+
     # Full Conversational AI Agent with Memory & Live Tools
     gemini_key = get_gemini_api_key(cfg)
     if gemini_key and raw:
@@ -2134,7 +2207,8 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
     msg = cq.get("message") or {}
     chat_id = msg.get("chat", {}).get("id")
     msg_id = msg.get("message_id")
-    actor_label = _resolve_sender_label(cfg, chat_id, cq.get("from"))
+    from_user_id = str((cq.get("from") or {}).get("id") or chat_id)
+    actor_label = _resolve_sender_label(cfg, from_user_id, cq.get("from"))
 
     if data == "show_alerts":
         api.answer_callback(cq_id, "Loading alerts...")
@@ -2176,24 +2250,29 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         if not draft or draft.get("status") != "pending":
             api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
             return
-        store.setdefault("awaiting_custom_wa", {})[str(chat_id)] = draft_id
+        wait_key = f"{chat_id}:{from_user_id}"
+        store.setdefault("awaiting_custom_wa", {})[wait_key] = draft_id
         _save_json_store(PENDING_WA_DRAFTS_PATH, store)
         api.answer_callback(cq_id, "اكتب ردك المخصص الآن")
         api.send_message(
             chat_id,
-            f"✍️ اكتب الرد المخصص للعميل **{draft['customer_name']}** ({draft['phone']}) الآن (أو ابعته فويس):\n"
-            "سأقوم بحفظه وتعلّم أسلوبك لتطبيقه مع العملاء الجدد في الحالات المشابهة مستقبلاً 🧠\n"
+            f"✍️ {actor_label} — اكتب الرد المخصص للعميل **{draft['customer_name']}** ({draft['phone']}) الآن (أو ابعته فويس):\n"
+            "بمجرد ما توافق وتبعته، هيتحفظ تلقائياً في ذاكرة البوت ليطبقه مع الحالات المشابهة مستقبلاً 🧠\n"
             "(أرسل `إلغاء` لو تراجعت).",
         )
         return
 
     if data.startswith("send_wa_") or data.startswith("cancel_wa_"):
         draft_id = data.split("_", 2)[-1].strip()
-        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}})
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
         draft = store.get("drafts", {}).get(draft_id)
         if not draft or draft.get("status") != "pending":
             api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
             return
+        # Clean any awaiting_custom_wa pointer for this draft_id
+        await_map = store.get("awaiting_custom_wa") or {}
+        for k_rm in [k for k, v in list(await_map.items()) if v == draft_id]:
+            await_map.pop(k_rm, None)
         if data.startswith("cancel_wa_"):
             draft["status"] = "cancelled"
             if store.get("active_by_chat", {}).get(str(chat_id)) == draft_id:
@@ -2209,6 +2288,9 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         msg_list = [str(m).strip() for m in (draft.get("messages") or []) if str(m).strip()]
         if not msg_list and str(draft.get("message") or "").strip():
             msg_list = [str(draft["message"]).strip()]
+        if not msg_list:
+            api.send_message(chat_id, "⚠️ المسودة فاضية — اضغط (✍️ رد مخصص) واكتب النص الأول.")
+            return
         sent_ok_parts: list[str] = []
         last_err = ""
         for idx, part_txt in enumerate(msg_list):
@@ -2232,10 +2314,21 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
                 store["active_by_chat"].pop(str(chat_id), None)
             _save_json_store(PENDING_WA_DRAFTS_PATH, store)
             joined_sent = "\n\n---\n\n".join(sent_ok_parts)
+            learned_note = ""
+            if draft.get("is_custom_taught"):
+                ctx_text = str(draft.get("context_summary") or draft.get("customer_name") or "").strip()
+                record_learned_reply(
+                    customer_context=ctx_text,
+                    reply_text=joined_sent,
+                    summary=ctx_text,
+                    phone=str(draft.get("phone") or ""),
+                    author=str(draft.get("taught_by") or actor_label),
+                )
+                learned_note = "\n🧠 تم حفظ هذا الرد المخصص في ذاكرة البوت لتطبيقه مع الحالات المشابهة مستقبلاً."
             done_txt = (
                 f"✅ {actor_label} وافق وتم إرسال ({len(sent_ok_parts)}) رسالة على واتساب بنجاح!\n"
                 f"👤 العميل: {draft['customer_name']} ({draft['phone']})\n"
-                f"💬 النص:\n{joined_sent}"
+                f"💬 النص:\n{joined_sent}{learned_note}"
             )
             if chat_id and msg_id:
                 api.edit_message(chat_id, msg_id, done_txt)
@@ -2669,13 +2762,16 @@ def run_bot_loop() -> None:
                                 api.send_message(uid, f"💬 [{sender_label} للبوت]: {text.strip()}")
                             except Exception:
                                 pass
-                # Intercept custom reply when user clicked "✍️ رد مخصص (وتعليم البوت)"
+                # Intercept custom reply when THIS user clicked "✍️ رد مخصص (وتعليم البوت)"
                 if text.strip():
                     wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
-                    pending_custom_id = (wa_store.get("awaiting_custom_wa") or {}).get(str(chat_id))
-                    if pending_custom_id:
+                    await_map = wa_store.get("awaiting_custom_wa") or {}
+                    wait_key = f"{chat_id}:{from_user_id}"
+                    pending_custom_id = await_map.get(wait_key) or await_map.get(str(chat_id))
+                    matched_key = wait_key if wait_key in await_map else (str(chat_id) if str(chat_id) in await_map else None)
+                    if pending_custom_id and matched_key:
                         custom_txt = text.strip()
-                        wa_store["awaiting_custom_wa"].pop(str(chat_id), None)
+                        await_map.pop(matched_key, None)
                         if custom_txt.lower() in ("إلغاء", "الغاء", "cancel"):
                             _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
                             api.send_message(chat_id, "↩️ تم إلغاء وضع الرد المخصص.")
@@ -2684,25 +2780,19 @@ def run_bot_loop() -> None:
                         if cdraft and cdraft.get("status") == "pending":
                             cdraft["messages"] = [custom_txt]
                             cdraft["message"] = custom_txt
+                            cdraft["is_custom_taught"] = True
+                            cdraft["taught_by"] = sender_label
                             _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
-                            ctx_text = str(cdraft.get("context_summary") or cdraft.get("customer_name") or "").strip()
-                            record_learned_reply(
-                                customer_context=ctx_text,
-                                reply_text=custom_txt,
-                                summary=ctx_text,
-                                phone=str(cdraft.get("phone") or ""),
-                                author=sender_label,
-                            )
                             api.send_message(
                                 chat_id,
-                                f"🧠 **تم حفظ الرد وتعلّمه للحالات المشابهة مستقبلاً!**\n"
+                                f"✍️ **معاينة ردك المخصص قبل الإرسال:**\n"
                                 f"• العميل: {cdraft['customer_name']} ({cdraft['phone']})\n"
-                                f"• ردك المخصص:\n{custom_txt}\n\n"
-                                "هل أبعثه للعميل الآن؟",
+                                f"• النص:\n{custom_txt}\n\n"
+                                "*(عند الضغط على موافق، سيُرسل للعميل ويُحفظ تلقائياً في ذاكرة البوت 🧠 للحالات المشابهة)*",
                                 reply_markup={
                                     "inline_keyboard": [
                                         [
-                                            {"text": "✅ موافق — ابعت للعميل", "callback_data": f"send_wa_{cdraft['draft_id']}"},
+                                            {"text": "✅ موافق — ابعت وتعلّم الرد", "callback_data": f"send_wa_{cdraft['draft_id']}"},
                                             {"text": "❌ إلغاء", "callback_data": f"cancel_wa_{cdraft['draft_id']}"},
                                         ],
                                         [
