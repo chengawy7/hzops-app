@@ -9,6 +9,82 @@ IMPORTANT:
 """
 from __future__ import annotations
 
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from backend.db import DATA_DIR
+
+LEARNED_REPLIES_PATH: Path = DATA_DIR / "learned_replies.json"
+
+
+def load_learned_replies() -> list[dict[str, Any]]:
+    """Load custom replies previously taught by Hazem/Mustafa."""
+    if not LEARNED_REPLIES_PATH.exists():
+        return []
+    try:
+        raw = json.loads(LEARNED_REPLIES_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            items = raw.get("items") or []
+            return items if isinstance(items, list) else []
+        if isinstance(raw, list):
+            return raw
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def record_learned_reply(
+    customer_context: str,
+    reply_text: str,
+    summary: str = "",
+    phone: str = "",
+    author: str = "Hazem",
+) -> dict[str, Any]:
+    """Persist a custom reply so the bot learns and reuses it in similar future cases."""
+    clean_reply = str(reply_text or "").strip()
+    if not clean_reply:
+        return {}
+    items = load_learned_replies()
+    entry = {
+        "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "author": str(author or "Hazem").strip(),
+        "phone": str(phone or "").strip(),
+        "context": str(summary or customer_context or "").strip()[:320],
+        "reply": clean_reply[:900],
+    }
+    # Deduplicate identical reply+context
+    items = [
+        it for it in items
+        if not (it.get("reply") == entry["reply"] and it.get("context") == entry["context"])
+    ]
+    items.append(entry)
+    # Keep the latest 60 learned examples so prompts stay compact and relevant
+    if len(items) > 60:
+        items = items[-60:]
+    LEARNED_REPLIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LEARNED_REPLIES_PATH.write_text(
+        json.dumps({"items": items}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return entry
+
+
+def format_learned_replies_prompt(max_items: int = 20) -> str:
+    """Format taught replies as few-shot examples for Gemini's reply-suggestion prompt."""
+    items = load_learned_replies()
+    if not items:
+        return ""
+    recent = items[-max_items:]
+    lines = ["=== ردود مخصصة علّمك إياها حازم/مصطفى (طبّق نفس الأسلوب والمعنى مع الحالات المشابهة!) ==="]
+    for i, it in enumerate(recent, 1):
+        ctx = str(it.get("context") or "").replace("\n", " ").strip()
+        rep = str(it.get("reply") or "").replace("\n", " ").strip()
+        lines.append(f"{i}. الحالة: {ctx}\n   الرد المعتمد: {rep}")
+    return "\n".join(lines)
+
+
 CS_PLAYBOOK_SUMMARY = """
 === دليل خدمة عملاء 1991 Laundry (مرجع ذكي للردود — الأولوية دائماً للـ Quick Replies الرسمية) ===
 
