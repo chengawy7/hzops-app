@@ -263,8 +263,8 @@ def main() -> None:
     backup_thread.start()
 
     port = str(os.environ.get("PORT") or "7860").strip()
-    web_cmd = [sys.executable, str(ROOT / "app.py"), "--host", "0.0.0.0", "--port", port, "--no-browser"]
-    bot_cmd = [sys.executable, str(ROOT / "telegram_bot.py")]
+    web_cmd = [sys.executable, "-u", str(ROOT / "app.py"), "--host", "0.0.0.0", "--port", port, "--no-browser"]
+    bot_cmd = [sys.executable, "-u", str(ROOT / "telegram_bot.py")]
 
     cmds: dict[str, list[str]] = {
         "web": web_cmd,
