@@ -20,6 +20,8 @@ from backend.wa_bridge_client import wa_bridge_get_messages, wa_bridge_list_grou
 DAMAGE_GROUP_HINTS = ["damaged_and_lost", "damage_and_lost", "damage and lost", "damaged", "damage", "lost", "تلف", "فقدان"]
 BEFORE_GROUP_HINTS = ["shoes before", "before wash", "before", "قبل الغسيل", "قبل"]
 MODA_GROUP_HINTS = ["loving my bag", "love my bag", "lovin my bag", "moda mall", "مودا مول", "الورشة"]
+COMPENSATION_GROUP_HINTS = ["compensation", "تعويض", "تعويضات"]
+COMPLAINTS_GROUP_HINTS = ["complains", "complaints", "complain", "شكاوي", "شكاوى"]
 HAZEM_CHAT_PHONE = "66988803"
 
 _TRIVIAL_CHATTER = {
