@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from pathlib import Path
@@ -66,15 +67,24 @@ def restore_from_private_dataset() -> None:
         from huggingface_hub import snapshot_download
 
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        print(f"[HF] Restoring persistent data from private dataset {HF_DATA_REPO}...")
+        print(f"[HF] Fast-restoring core data (excluding raw wa_auth/ files) from {HF_DATA_REPO}...")
         snapshot_download(
             repo_id=HF_DATA_REPO,
             repo_type="dataset",
             token=HF_TOKEN,
             local_dir=str(DATA_DIR),
-            ignore_patterns=[".git*", "*.md"],
+            ignore_patterns=[".git*", "*.md", "wa_auth", "wa_auth/**"],
         )
-        print("[HF] Restore complete.")
+        # If packed wa_auth.tar.gz exists, extract it in <1 second
+        tar_p = DATA_DIR / "wa_auth.tar.gz"
+        if tar_p.exists() and tar_p.is_file():
+            try:
+                with tarfile.open(tar_p, "r:gz") as tf:
+                    tf.extractall(path=DATA_DIR)
+                print("[HF] Extracted wa_auth.tar.gz ✓")
+            except Exception as exc:
+                print(f"[HF] wa_auth.tar.gz extract warning: {exc}")
+        print("[HF] Core restore complete.")
     except Exception as exc:
         print(f"[HF] Restore notice (may be first run): {exc}")
 
@@ -141,11 +151,14 @@ def backup_changed_files_once() -> None:
                     candidates.append((up, rel))
 
         wa_auth_dir = DATA_DIR / "wa_auth"
-        if wa_auth_dir.exists():
-            for wf in wa_auth_dir.rglob("*"):
-                if wf.is_file():
-                    rel = wf.relative_to(DATA_DIR).as_posix()
-                    candidates.append((wf, rel))
+        if wa_auth_dir.exists() and any(wa_auth_dir.rglob("*")):
+            tar_p = DATA_DIR / "wa_auth.tar.gz"
+            try:
+                with tarfile.open(tar_p, "w:gz") as tf:
+                    tf.add(wa_auth_dir, arcname="wa_auth")
+                candidates.append((tar_p, "wa_auth.tar.gz"))
+            except Exception as exc:
+                print(f"[HF] wa_auth archive warning: {exc}")
 
         changed: list[tuple[Path, str, str]] = []
         for local_p, remote_p in candidates:
@@ -192,14 +205,12 @@ def _backup_worker() -> None:
                     _LAST_HASHES[up.relative_to(DATA_DIR).as_posix()] = _file_sha256(up)
                 except OSError:
                     pass
-    wa_auth_dir = DATA_DIR / "wa_auth"
-    if wa_auth_dir.exists():
-        for wf in wa_auth_dir.rglob("*"):
-            if wf.is_file():
-                try:
-                    _LAST_HASHES[wf.relative_to(DATA_DIR).as_posix()] = _file_sha256(wf)
-                except OSError:
-                    pass
+    tar_p = DATA_DIR / "wa_auth.tar.gz"
+    if tar_p.exists() and tar_p.is_file():
+        try:
+            _LAST_HASHES["wa_auth.tar.gz"] = _file_sha256(tar_p)
+        except OSError:
+            pass
 
     while not _STOP_EVENT.wait(BACKUP_INTERVAL_SEC):
         backup_changed_files_once()
