@@ -45,6 +45,7 @@ TRACKED_DATA_FILES = (
     "telegram_config.json",
     "wa_messages.json",
     "learned_replies.json",
+    "auto_reply_log.json",
 )
 
 _STOP_EVENT = threading.Event()
