@@ -34,6 +34,7 @@ import requests
 
 from app import import_inbox_folder
 from backend.attribution import normalize_bh_phone
+from backend.http_erp_client import http_mark_whatsapp_chat_read
 from backend.cs_knowledge import (
     CS_PLAYBOOK_SUMMARY,
     delete_learned_reply,
@@ -369,20 +370,36 @@ def _suggest_reply_for_chat(
         + (f"{learned_block}\n\n" if learned_block else "")
         + f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
         f"=== محادثة العميل ({ch.get('name')} — {ch.get('phone')}) ===\n{ctx_blob}\n\n"
+        "صنّف المحادثة أيضاً في حقل `triage` إلى واحد من 3 قيم فقط:\n"
+        "- `no_reply`: العميل ما يحتاج أي رد (قال اوك/تمام/شكراً/تسلم/👍/Alright/reaction/sticker، أو خلّص حجزه في البوت، أو رسالة سبام).\n"
+        "- `auto_quick_reply`: استفسار روتيني بسيط وآمن 100% يخلص بالـ Quick Replies الرسمية (أسعار، أوقات عمل، مواقع الفروع، رسوم التوصيل، رابط الطلب، ترحيب عام لطلب موظف بلا نص، أو 'عليكم بالعافية الله يغنيكم' بعد الدفع). ممنوع تماماً استخدامه لو في شكوى أو تلف أو بقع أو استفسار جاهزية بدون فاتورة واضحة أو تغيير موعد/موقع أو فويس/صورة.\n"
+        "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق وما يريده العميل", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
+        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق وما يريده العميل", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
         m = re.search(r"\{.*\}", raw_out, re.DOTALL)
         if not m:
-            return {"summary": raw_out.strip() or ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": "needs_human", "summary": raw_out.strip() or ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
         parsed = json.loads(m.group(0))
+        triage = str(parsed.get("triage") or "needs_human").strip().lower()
+        if triage not in ("no_reply", "auto_quick_reply", "needs_human"):
+            triage = "needs_human"
+        # Hard safety guardrail: NEVER auto-reply or silence complaints, damage, voice/images, or delivery changes
+        latest_in = str(ch.get("latest_inbound_text") or "").strip()
+        if re.search(
+            r"(خرب|اخترب|تلف|دمج|بقعة|بقع|تغير|تغيّر|مفقود|ضايع|شكوى|تعويض|غاضب|معصب|جاهز|تأجيل|أجل|تغيير|تغير الموعد|damage|stain|lost|missing|refund|complaint|angry|ready|delay|change|reschedule|\[audio\]|\[image\]|😡|😠)",
+            latest_in,
+            re.I,
+        ):
+            triage = "needs_human"
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
         use_learned = bool(parsed.get("use_learned"))
         custom = str(parsed.get("custom_bahraini") or "").strip()
         if use_learned and custom:
             return {
+                "triage": triage,
                 "summary": summary,
                 "messages": [custom],
                 "qr_labels": ["🧠 رد متعلّم من حازم/مصطفى"],
@@ -401,12 +418,12 @@ def _suggest_reply_for_chat(
                     lbl = f"\\{qobj['shortcut']} ({qobj.get('title') or qid})"
                 chosen_labels.append(lbl)
         if chosen_msgs:
-            return {"summary": summary, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
+            return {"triage": triage, "summary": summary, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
         if custom:
-            return {"summary": summary, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
-        return {"summary": summary, "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": triage, "summary": summary, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
+        return {"triage": triage, "summary": summary, "messages": [], "qr_labels": [], "source": "none"}
     except Exception:
-        return {"summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
+        return {"triage": "needs_human", "summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
 
 
 def _get_today_seq_state() -> dict[str, Any]:
@@ -1532,21 +1549,52 @@ def check_and_notify_new_inbox_messages(
         return
     quick_replies = _get_cached_quick_replies() if api_key else []
 
-    for ch in new_alerts[:4]:
+    for ch in new_alerts[:6]:
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
+            triage = sug.get("triage") or "needs_human"
             summary_txt = sug["summary"]
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
         else:
+            triage = "needs_human"
             summary_txt = _format_chat_context(ch, max_msgs=8)
             sug_msgs = []
             sug_labels = []
 
+        # Autonomous handling: 1) No reply needed -> mark Read silently
+        if triage == "no_reply" and ch.get("conv_id"):
+            try:
+                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                print(f"[Auto-Triage] Marked Read (no_reply): {ch.get('name')} ({ch.get('phone')})")
+                continue
+            except Exception:
+                pass
+
+        # Autonomous handling: 2) Routine Quick Reply -> auto-send & mark Read silently
+        if triage == "auto_quick_reply" and sug_msgs and ch.get("conv_id"):
+            auto_ok = True
+            for i_m, m_txt in enumerate(sug_msgs):
+                if i_m > 0:
+                    time.sleep(0.8)
+                r_auto = send_whatsapp_inbox_reply(
+                    conv_id=ch.get("conv_id"),
+                    phone=ch.get("phone", ""),
+                    message_text=m_txt,
+                    headless=True,
+                )
+                if not r_auto.get("ok"):
+                    auto_ok = False
+                    break
+            if auto_ok:
+                print(f"[Auto-Triage] Auto-replied ({len(sug_msgs)} msg) -> {ch.get('name')} ({ch.get('phone')})")
+                continue
+
+        # 3) Needs human intervention -> notify Hazem/Mustafa in Telegram with #seq & 3 buttons
         seq_num = _assign_daily_seq_number(ch, summary_txt)
         alert_lines = [
-            f"📩 جت لكم رسالة رقم **#{seq_num}** من **{ch['name']}** ({ch['phone']}) — Chat #{ch['conv_id']} [{ch['mode']}]",
-            f"\n🧠 السياق والملخص:\n{summary_txt}",
+            f"📩 رسالة تحتاج تدخّلك **#{seq_num}** من **{ch['name']}** ({ch['phone']}) — Chat #{ch['conv_id']} [{ch['mode']}]",
+            f"\n🧠 الملخص:\n{summary_txt}",
         ]
         reply_markup = None
         latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
