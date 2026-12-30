@@ -863,6 +863,30 @@ def http_pull_inbox_actionable_chats(
     return {"connected": True, "filter_mode": mode, "count": len(chats_out), "chats": chats_out}
 
 
+def http_mark_whatsapp_chat_read(
+    conv_id: int,
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Mark a WhatsApp conversation as Read in Dilmun ERP by loading its Inertia activeConv."""
+    sess, orig_state = _build_session(state_path)
+    if not sess:
+        return {"ok": False, "error": "No ERP session state."}
+    ok, _ = _ensure_wa_http(sess)
+    if not ok:
+        return {"ok": False, "error": "WhatsApp session expired."}
+    try:
+        r_inb = sess.get(f"{WA_BASE}/inbox", timeout=20)
+        dp = _extract_inertia_page(r_inb.text)
+        version = str((dp or {}).get("version") or "")
+        if not version:
+            return {"ok": False, "error": "Missing Inertia version."}
+        j = _fetch_inertia_json(sess, f"/inbox/{int(conv_id)}", version, "activeConv")
+        _persist_session_cookies(sess, orig_state, state_path)
+        return {"ok": bool(j), "conv_id": int(conv_id)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def http_send_whatsapp_inbox_reply(
     conv_id: int | None,
     phone: str,
