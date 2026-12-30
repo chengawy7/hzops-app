@@ -98,7 +98,87 @@ PENDING_WA_DRAFTS_PATH = DATA_DIR / "pending_wa_drafts.json"
 PENDING_CAMPAIGNS_PATH = DATA_DIR / "pending_campaigns.json"
 PENDING_TAGS_PATH = DATA_DIR / "pending_tag_batches.json"
 PENDING_DAMAGE_SYNC_PATH = DATA_DIR / "pending_damage_sync.json"
+AUTO_REPLY_LOG_PATH = DATA_DIR / "auto_reply_log.json"
 BH_TZ = timezone(timedelta(hours=3))
+
+
+def _record_auto_action(
+    action_type: str,
+    phone: str,
+    customer_name: str,
+    customer_msg: str,
+    reply_sent: str = "",
+    label: str = "",
+) -> None:
+    """Persist every autonomous inbox action (auto_reply / auto_read) for the 10:00 PM audit report."""
+    now_bh = datetime.now(BH_TZ)
+    today_bh = now_bh.date().isoformat()
+    store = _load_json_store(AUTO_REPLY_LOG_PATH, {"by_date": {}})
+    by_date = store.get("by_date")
+    if not isinstance(by_date, dict):
+        by_date = {}
+    entries = by_date.get(today_bh)
+    if not isinstance(entries, list):
+        entries = []
+    entries.append({
+        "time_bh": now_bh.strftime("%H:%M"),
+        "action_type": action_type,
+        "phone": str(phone or "").strip(),
+        "customer_name": str(customer_name or "عميل").strip(),
+        "customer_msg": str(customer_msg or "").replace("\n", " ").strip()[:240],
+        "reply_sent": str(reply_sent or "").strip()[:500],
+        "label": str(label or "").strip()[:80],
+    })
+    by_date[today_bh] = entries[-200:]
+    # Retain last 14 days only
+    for old_k in sorted(by_date.keys())[:-14]:
+        by_date.pop(old_k, None)
+    store["by_date"] = by_date
+    _save_json_store(AUTO_REPLY_LOG_PATH, store)
+
+
+def _build_daily_auto_replies_report(target_date: str | None = None) -> str:
+    """Format a clear Arabic audit report of all auto-replies and auto-reads for target_date."""
+    day_str = target_date or datetime.now(BH_TZ).date().isoformat()
+    store = _load_json_store(AUTO_REPLY_LOG_PATH, {"by_date": {}})
+    entries = (store.get("by_date") or {}).get(day_str) or []
+    replied = [e for e in entries if e.get("action_type") == "auto_reply"]
+    read_only = [e for e in entries if e.get("action_type") == "auto_read"]
+
+    lines = [
+        f"📋 **تقرير مراجعة الردود التلقائية ({day_str})**",
+        f"• ردود تلقائية مرسلة: **{len(replied)}** | محادثات معلّمة كمقروءة بدون رد: **{len(read_only)}**",
+    ]
+    if not replied and not read_only:
+        lines.append("\n✅ ما في أي ردود تلقائية مسجّلة من البوت اليوم.")
+        return "\n".join(lines)
+
+    if replied:
+        lines.append("\n🤖 **الردود التلقائية المرسلة:**")
+        for idx, it in enumerate(replied, 1):
+            t_bh = it.get("time_bh", "")
+            nm = it.get("customer_name", "عميل")
+            ph = it.get("phone", "")
+            q = it.get("customer_msg", "—")[:120]
+            rep = it.get("reply_sent", "—").replace("\n", " / ")[:220]
+            lbl = it.get("label", "")
+            lbl_part = f" [{lbl}]" if lbl else ""
+            lines.append(
+                f"{idx}) [{t_bh}] **{nm}** ({ph}){lbl_part}\n"
+                f"   • سؤال العميل: {q}\n"
+                f"   • الرد المرسل: {rep}"
+            )
+
+    if read_only:
+        lines.append("\n👁️ **محادثات معلّمة كمقروءة (لا تحتاج رد):**")
+        for idx, it in enumerate(read_only, 1):
+            t_bh = it.get("time_bh", "")
+            nm = it.get("customer_name", "عميل")
+            ph = it.get("phone", "")
+            sm = it.get("label") or it.get("customer_msg") or "—"
+            lines.append(f"{idx}) [{t_bh}] {nm} ({ph}) — {sm[:100]}")
+
+    return "\n".join(lines)
 
 
 def _load_json_store(path: Path, default: dict[str, Any]) -> dict[str, Any]:
@@ -1567,6 +1647,14 @@ def check_and_notify_new_inbox_messages(
         if triage == "no_reply" and ch.get("conv_id"):
             try:
                 http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                _record_auto_action(
+                    "auto_read",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ""),
+                    "",
+                    summary_txt,
+                )
                 note_msg = (
                     f"👁️ **تم تعليمها كمقروءة (لا تحتاج رد)**\n"
                     f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
@@ -1596,6 +1684,14 @@ def check_and_notify_new_inbox_messages(
             if auto_ok:
                 lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
                 sent_preview = "\n---\n".join(m[:220] for m in sug_msgs)
+                _record_auto_action(
+                    "auto_reply",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ""),
+                    sent_preview,
+                    lbl_str,
+                )
                 note_msg = (
                     f"🤖 **تم الرد تلقائياً وتعليمها كمقروءة**\n"
                     f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
@@ -1793,10 +1889,12 @@ def summarize_unread_inbox(
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
-    """Single clean 10:00 PM Bahrain-time end-of-day summary:
+    """Single clean 10:00 PM Bahrain-time end-of-day routine (authorized by Hazem):
     1) Auto-extracts & saves today's Daily Report and sends BOTH versions (Manager + Detailed).
-    2) If >= 300 untagged customers exist, offers an inline Approve button to create next Tag batch (e.g. 111).
-    3) Offers an inline Approve button to schedule tomorrow's Campaign (#120+) at 08:00 AM Bahrain time.
+    2) Sends today's full Auto-Replies Audit Report so Hazem can review every automatic reply.
+    3) Automatically tags the next batch of 300 untagged customers (sequential numeric tag).
+    4) Automatically schedules tomorrow's 08:30 AM Bahrain-time campaign (#next, sender 97336366777, template campaign_the_absence_was_long).
+    5) Sends daily WhatsApp Groups + Hazem Chat sync preview.
     """
     now_bh = datetime.now(BH_TZ)
     today_bh = now_bh.date().isoformat()
@@ -1844,81 +1942,84 @@ def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id
     for uid in recipients:
         api.send_message(uid, report_msg)
 
-    # 2) Tag batch approval card (if >= 300 untagged customers exist) — ONE shared draft for both brothers
+    # 2) Send today's Auto-Replies Audit Report
+    try:
+        audit_msg = _build_daily_auto_replies_report(today_bh)
+        for chunk_start in range(0, len(audit_msg), 3800):
+            chunk = audit_msg[chunk_start:chunk_start + 3800]
+            for uid in recipients:
+                api.send_message(uid, chunk)
+    except Exception as exc:
+        for uid in recipients:
+            api.send_message(uid, f"⚠️ خطأ أثناء تجهيز تقرير الردود التلقائية: {exc}")
+
+    # 3) Automatically tag next batch of 300 untagged customers (authorized by Hazem)
+    newly_created_tag = ""
     try:
         tprev = preview_next_tag_batch(batch_size=300)
-        if tprev.get("ok") and int(tprev.get("untagged_total") or 0) >= 300 and int(tprev.get("batch_count") or 0) > 0:
-            tdraft = _save_tag_draft(recipients[0], tprev["tag_name"], tprev["batch_count"], tprev["untagged_total"])
-            tag_msg = (
-                f"🏷️ فيه {tprev['untagged_total']:,} عميل جديد بدون تاج (Untagged).\n"
-                f"تحب أعمل Tag **{tdraft['tag_name']}** لأول **{tdraft['batch_count']}** عميل منهم دلوقتي؟"
-            )
-            tag_markup = {
-                "inline_keyboard": [
-                    [
-                        {
-                            "text": f"✅ موافق — اعمل Tag {tdraft['tag_name']} ({tdraft['batch_count']} عميل)",
-                            "callback_data": f"do_tag_{tdraft['tag_draft_id']}",
-                        },
-                        {"text": "❌ إلغاء", "callback_data": f"cancel_tag_{tdraft['tag_draft_id']}"},
-                    ]
-                ]
-            }
-            for uid in recipients:
-                api.send_message(uid, tag_msg, reply_markup=tag_markup)
-    except Exception:
-        pass
+        if tprev.get("ok"):
+            untagged_total = int(tprev.get("untagged_total") or 0)
+            batch_count = int(tprev.get("batch_count") or 0)
+            if untagged_total >= 300 and batch_count > 0:
+                tres = assign_tag_to_untagged_batch(tag_name=tprev["tag_name"], batch_size=300)
+                if tres.get("ok"):
+                    newly_created_tag = str(tres.get("tag_name") or tprev["tag_name"])
+                    tag_done_msg = (
+                        f"🏷️ **تم عمل تاج جديد تلقائياً ✅**\n"
+                        f"• اسم التاج: **{newly_created_tag}**\n"
+                        f"• عدد العملاء: **{tres.get('tagged_count', batch_count)}** عميل\n"
+                        f"• المتبقي بدون تاج: **{tres.get('remaining_untagged', 0):,}**"
+                    )
+                else:
+                    tag_done_msg = f"⚠️ تعذّر عمل تاج 300 اسم تلقائياً: {tres.get('error', 'خطأ غير معروف')}"
+                for uid in recipients:
+                    api.send_message(uid, tag_done_msg)
+            elif untagged_total > 0:
+                for uid in recipients:
+                    api.send_message(
+                        uid,
+                        f"🏷️ عدد العملاء بدون تاج حالياً **{untagged_total}** فقط (أقل من 300)، فتم تأجيل التاج التلقائي حتى يكتمل 300.",
+                    )
+            else:
+                for uid in recipients:
+                    api.send_message(uid, "🏷️ لا يوجد عملاء بدون تاج حالياً (Untagged = 0).")
+    except Exception as exc:
+        for uid in recipients:
+            api.send_message(uid, f"⚠️ خطأ أثناء عمل التاج التلقائي: {exc}")
 
-    # 3) Tomorrow's 08:00 AM Campaign approval card — ONE shared draft for both brothers
+    # 4) Automatically schedule tomorrow's 08:30 AM Bahrain-time Campaign (authorized by Hazem)
     try:
         info = inspect_campaigns_and_tags(headless=True)
         if info.get("connected"):
             next_camp = str(info.get("next_campaign_number") or "120")
-            target_tag = str(info.get("latest_numeric_tag") or "110")
-            cprev = preview_campaign_setup(
-                next_camp,
-                target_tag,
+            target_tag = newly_created_tag or str(info.get("latest_numeric_tag") or "110")
+            cres = create_scheduled_campaign(
+                campaign_name=next_camp,
+                tag_name=target_tag,
+                schedule_date=tomorrow_bh,
+                schedule_time="08:30",
                 sender="97336366777",
                 template_name="campaign_the_absence_was_long",
                 headless=True,
             )
-            if cprev.get("ok") and int(cprev.get("matched_recipients") or 0) > 0:
-                cdraft = _save_campaign_draft(
-                    recipients[0],
-                    next_camp,
-                    target_tag,
-                    "97336366777",
-                    "campaign_the_absence_was_long",
-                    tomorrow_bh,
-                    "08:00",
-                    int(cprev["matched_recipients"]),
+            if cres.get("ok"):
+                camp_done_msg = (
+                    f"📣 **تمت جدولة حملة بكرة تلقائياً ✅**\n"
+                    f"• Campaign: **#{cres.get('campaign_name', next_camp)}**\n"
+                    f"• Target Tag: **{cres.get('tag_name', target_tag)}** ({cres.get('matched_recipients', 0)} عميل)\n"
+                    f"• Sender: `{cres.get('sender', '97336366777')}`\n"
+                    f"• Template: `{cres.get('template_name', 'campaign_the_absence_was_long')}`\n"
+                    f"• الموعد: **{tomorrow_bh} الساعة 08:30 صباحاً** (بتوقيت البحرين)"
                 )
-                camp_msg = (
-                    f"📣 جاهز أجدول حملة بكرة الصبح:\n"
-                    f"• Campaign: #{cdraft['campaign_name']}\n"
-                    f"• Target Tag: {cdraft['tag_name']} ({cdraft['matched_recipients']} عميل)\n"
-                    f"• Sender: {cdraft['sender']}\n"
-                    f"• Template: {cdraft['template_name']}\n"
-                    f"• Schedule: {tomorrow_bh} الساعة 08:00 ص (بتوقيت البحرين)\n\n"
-                    f"*(لو تحب تستهدف Tag تاني بعد ما ننشئ Tag 111 قولّي رقمه وهجهّزه فوراً)*"
-                )
-                camp_markup = {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": f"✅ موافق — جدول حملة #{cdraft['campaign_name']} (8:00 ص)",
-                                "callback_data": f"launch_camp_{cdraft['camp_draft_id']}",
-                            },
-                            {"text": "❌ إلغاء", "callback_data": f"cancel_camp_{cdraft['camp_draft_id']}"},
-                        ]
-                    ]
-                }
-                for uid in recipients:
-                    api.send_message(uid, camp_msg, reply_markup=camp_markup)
-    except Exception:
-        pass
+            else:
+                camp_done_msg = f"⚠️ تعذّرت جدولة حملة بكرة تلقائياً: {cres.get('error', 'خطأ غير معروف')}"
+            for uid in recipients:
+                api.send_message(uid, camp_done_msg)
+    except Exception as exc:
+        for uid in recipients:
+            api.send_message(uid, f"⚠️ خطأ أثناء جدولة الحملة التلقائية: {exc}")
 
-    # 4) Daily WhatsApp Groups + Hazem Chat (66988803) Sync Preview (Damage & Loss + Moda Mall)
+    # 5) Daily WhatsApp Groups + Hazem Chat (66988803) Sync Preview (Damage & Loss + Moda Mall)
     try:
         sync_msg, sync_markup = _build_damage_sync_preview_response(recipients[0], days=7)
         if sync_markup is not None:
@@ -2210,6 +2311,12 @@ def handle_text_message(
     if lower == "/reset":
         CHAT_HISTORY.pop(str(chat_id), None)
         api.send_message(chat_id, "تمام، بدأت محادثة جديدة من الصفر.")
+        return
+
+    if lower == "/autoreplies":
+        audit_msg = _build_daily_auto_replies_report()
+        for chunk_start in range(0, len(audit_msg), 3800):
+            api.send_message(chat_id, audit_msg[chunk_start:chunk_start + 3800])
         return
 
     if lower == "/learned":
@@ -2645,7 +2752,9 @@ def run_bot_loop() -> None:
                     from_user = str((cq.get("from") or {}).get("id") or "")
                     team_grp = str(cfg.get("team_group_chat_id") or "").strip()
                     allowed_ids = get_allowed_chat_ids(cfg)
-                    if from_chat in allowed_ids or (team_grp and from_chat == team_grp and from_user in allowed_ids):
+                    if from_chat in allowed_ids or (
+                        from_user in allowed_ids and ((team_grp and from_chat == team_grp) or from_chat in allowed_ids)
+                    ):
                         handle_callback(api, cfg, cq)
                         if cq.get("data", "").startswith(("allow_user_", "deny_user_")):
                             pending_requests.discard(cq["data"].split("_", 2)[-1])
@@ -2679,7 +2788,9 @@ def run_bot_loop() -> None:
                         save_config(cfg)
                         api.send_message(chat_id, "✅ تم فك ربط الجروب والعودة للمحادثات الخاصة المتزامنة.")
                         continue
-                    if not (team_grp and chat_id == team_grp and from_user_id in get_allowed_chat_ids(cfg)):
+                    allowed_ids = get_allowed_chat_ids(cfg)
+                    is_allowed_group = (team_grp and chat_id == team_grp) or (chat_id in allowed_ids)
+                    if not (is_allowed_group and from_user_id in allowed_ids):
                         continue
 
                 # Lock to the very first user who sends /start (private chat only)
