@@ -873,13 +873,95 @@ def http_pull_inbox_actionable_chats(
     return {"connected": True, "filter_mode": mode, "count": len(chats_out), "chats": chats_out}
 
 
+_EXPLICIT_ORDER_INTENT_AR_RE = re.compile(
+    r"(?:"
+    r"اب[يغ]\s*[اأ]طلب|أب[يغ]\s*[اأ]طلب|بغيت\s*[اأ]طلب|بطلب|عايز\s*[اأ]طلب|ودي\s*[اأ]طلب|"
+    r"حاب[هة]?\s*(?:ان[ي]?|إن[ي]?)?\s*(?:[اأ]طلب|[اأ]غسل|[اأ]سوي\s*طلب)|"
+    r"[اأ]ب[يغ]\s*[اأ]سوي\s*(?:طلب|[اأ]وردر)|بسو[ي]?\s*(?:طلب|[اأ]وردر)|نسوي\s*طلب|"
+    r"بغيت\s*[اأ]غسل|[اأ]ب[يغ]\s*[اأ]غسل|"
+    r"للاستلام|استلام\s*من\s*البيت|مروا\s*(?:استلموا|اخذوا|خذوا)|تعالوا\s*(?:استلموا|اخذوا)|"
+    r"طرشوا?\s*(?:لي\s*)?(?:المندوب|السايق|الدرايفر|الرابط|اللينك)|ابعثوا?\s*(?:لي\s*)?(?:المندوب|الرابط|اللينك)|"
+    r"[اأ]ب[يغ]\s*(?:الرابط|اللينك|رابط\s*الطلب|لينك\s*الطلب)|بغيت\s*(?:الرابط|اللينك)|"
+    r"عطوني\s*(?:الرابط|اللينك)|اعطوني\s*(?:الرابط|اللينك)|وين\s*(?:الرابط|اللينك)|"
+    r"رابط\s*الطلب|لينك\s*الطلب|شلو?ن\s*[اأ]طلب|كيف\s*[اأ]طلب"
+    r")",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_ORDER_INTENT_EN_RE = re.compile(
+    r"\b(?:"
+    r"want\s+to\s+(?:place\s+an?\s+)?order|like\s+to\s+(?:place\s+an?\s+)?order|"
+    r"need\s+to\s+(?:place\s+an?\s+)?order|i'?d\s+like\s+to\s+order|"
+    r"place\s+an?\s+order|make\s+an?\s+order|new\s+order|"
+    r"book\s+a?\s*pick\s*up|schedule\s+a?\s*pick\s*up|pick\s*up\s+my|come\s+pick\s*up|"
+    r"send\s+(?:me\s+)?(?:the\s+)?(?:order\s+)?link|share\s+(?:the\s+)?(?:order\s+)?link|"
+    r"order\s+link|booking\s+link|how\s+(?:can|do)\s+i\s+order|how\s+to\s+order"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _customer_had_explicit_order_intent(msgs: list[dict[str, Any]], link_idx: int) -> bool:
+    """Return True ONLY when the customer actually intended/asked to place an order:
+    1) Customer explicitly clicked 'New Order / طلب خدمة جديد' in the WhatsApp interactive menu
+       (which generates '🔗 رابط طلب خدمة جديد:' or '🔗 New order link:').
+    2) OR customer explicitly wrote in chat within the same session (last 3 hours before link)
+       asking to place an order, requesting pickup, or asking for the order link.
+    Returns False when the customer only asked about prices/offers/info and we proactively sent QR #41.
+    """
+    if link_idx < 0 or link_idx >= len(msgs):
+        return False
+    link_msg = msgs[link_idx]
+    link_body = str(link_msg.get("body") or link_msg.get("message") or "")
+    link_low = link_body.lower()
+
+    # 1) Interactive bot 'New Order' menu selection (100% explicit customer click)
+    if "رابط طلب خدمة جديد" in link_body or "new order link" in link_low:
+        return True
+
+    # Parse link timestamp so we only inspect customer messages from this recent session (<= 3 hours before link)
+    link_dt: datetime | None = None
+    ts_raw = str(link_msg.get("created_at") or "").strip()
+    if ts_raw:
+        try:
+            link_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            if link_dt.tzinfo is None:
+                link_dt = link_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            link_dt = None
+
+    for pm in msgs[max(0, link_idx - 14):link_idx]:
+        d = str(pm.get("direction") or "").lower()
+        if d not in ("in", "inbound", "incoming", "received"):
+            continue
+        if link_dt:
+            pts = str(pm.get("created_at") or "").strip()
+            if pts:
+                try:
+                    pdt = datetime.fromisoformat(pts.replace("Z", "+00:00"))
+                    if pdt.tzinfo is None:
+                        pdt = pdt.replace(tzinfo=timezone.utc)
+                    if (link_dt - pdt).total_seconds() > 3 * 3600:
+                        continue
+                except ValueError:
+                    pass
+        pb = str(pm.get("body") or pm.get("message") or "").strip()
+        if not pb:
+            continue
+        if _EXPLICIT_ORDER_INTENT_AR_RE.search(pb) or _EXPLICIT_ORDER_INTENT_EN_RE.search(pb):
+            return True
+
+    return False
+
+
 def http_find_pending_order_link_followups(
-    min_minutes: float = 20.0,
+    min_minutes: float = 15.0,
     max_minutes: float = 180.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Find recent conversations where the order link was sent 20..180 minutes ago
-    with NO order confirmation and NO follow-up ('قدرتوا تسووا الطلب ؟') yet.
+    """Find recent conversations where the customer explicitly wanted to place an order
+    and received the order link 15..180 minutes ago with NO order confirmation and NO follow-up yet.
+    Skips proactive price/offer upsell links so follow-ups never feel pushy.
     """
     sess, orig_state = _build_session(state_path)
     if not sess:
@@ -969,6 +1051,10 @@ def http_find_pending_order_link_followups(
                     link_idx = idx
                     link_msg = m
             if link_idx < 0 or not link_msg:
+                continue
+
+            # ONLY follow up when the customer actually intended/asked to place an order (never on proactive price/offer links!)
+            if not _customer_had_explicit_order_intent(msgs, link_idx):
                 continue
 
             ts_raw = str(link_msg.get("created_at") or "").strip()
