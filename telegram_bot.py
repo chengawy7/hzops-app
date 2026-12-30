@@ -360,8 +360,8 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         return ""
 
     def _grab(label_pat: str) -> str:
-        mm = re.search(label_pat + r"\s*[:：\-]?\s*([^\n]+)", joined, re.IGNORECASE)
-        if not mm:
+        mm = re.search(r"(?:" + label_pat + r")\s*[:：\-]?\s*([^\n]+)", joined, re.IGNORECASE)
+        if not mm or mm.group(1) is None:
             return ""
         val = mm.group(1).strip()
         if any(val.lower().startswith(p) for p in ("phone", "house", "road", "block", "area", "location", "service", "preferred")):
