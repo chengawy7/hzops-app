@@ -143,18 +143,30 @@ def _build_daily_auto_replies_report(target_date: str | None = None) -> str:
     store = _load_json_store(AUTO_REPLY_LOG_PATH, {"by_date": {}})
     entries = (store.get("by_date") or {}).get(day_str) or []
     replied = [e for e in entries if e.get("action_type") == "auto_reply"]
+    approved = [e for e in entries if e.get("action_type") == "approved_reply"]
     read_only = [e for e in entries if e.get("action_type") == "auto_read"]
 
     lines = [
-        f"📋 **تقرير مراجعة الردود التلقائية ({day_str})**",
-        f"• ردود تلقائية مرسلة: **{len(replied)}** | محادثات معلّمة كمقروءة بدون رد: **{len(read_only)}**",
+        f"📋 **تقرير رسائل البوت اليومي ({day_str})**",
+        f"• بموافقتك: **{len(approved)}** | تلقائي سابق: **{len(replied)}** | مقروءة بدون رد: **{len(read_only)}**",
     ]
-    if not replied and not read_only:
-        lines.append("\n✅ ما في أي ردود تلقائية مسجّلة من البوت اليوم.")
+    if not replied and not approved and not read_only:
+        lines.append("\n✅ لا توجد ردود مسجّلة من البوت اليوم.")
         return "\n".join(lines)
 
+    if approved:
+        lines.append("\n✅ **ردود أُرسلت بموافقتك:**")
+        for idx, it in enumerate(approved, 1):
+            t_bh = it.get("time_bh", "")
+            nm = it.get("customer_name", "عميل")
+            ph = it.get("phone", "")
+            rep = it.get("reply_sent", "—").replace("\n", " / ")[:180]
+            lbl = it.get("label", "")
+            by_p = f" ({lbl})" if lbl else ""
+            lines.append(f"{idx}) [{t_bh}] {nm} ({ph}){by_p} ← {rep}")
+
     if replied:
-        lines.append("\n🤖 **الردود التلقائية المرسلة:**")
+        lines.append("\n🤖 **ردود تلقائية مرسلة:**")
         for idx, it in enumerate(replied, 1):
             t_bh = it.get("time_bh", "")
             nm = it.get("customer_name", "عميل")
@@ -795,10 +807,9 @@ def transcribe_audio_with_gemini(
     """Transcribe Telegram voice/audio using Gemini Interactions API (Egyptian Arabic + English)."""
     b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
     prompt = (
-        "فرّغ الرسالة الصوتية دي بدقة تامة زي ما اتقالت بالضبط (المتحدث غالباً بيتكلم باللهجة المصرية أو الإنجليزي "
-        "أو خليط بينهم). لو ذكر مصطلحات شغل مغسلة زي orders, conversations, re-service, old refix, wipes, "
-        "offers, shoes, pending, status, daily report, BHD أو أرقام وتليفونات، اكتبها واضحة بالأرقام الإنجليزية (0-9). "
-        "رجّع النص المفرّغ بس من غير أي شرح إضافي."
+        "فرّغ الكلام المنطوق في التسجيل الصوتي بدقة كما قيل بالضبط (عربي أو إنجليزي أو خليط بينهما، مع كتابة الأرقام والتليفونات بـ 0-9).\n"
+        "قاعدة صارمة جداً: لو التسجيل فاضي أو صامت أو مجرد نغمة/ضوضاء بدون كلام بشري واضح، رجّع الكلمة `[EMPTY]` فقط وممنوع تماماً تخمّن أو تألّف أي جملة.\n"
+        "رجّع النص المفرّغ فقط بدون أي مقدمات."
     )
     clean_mime = str(mime_type or "audio/ogg").split(";")[0].strip() or "audio/ogg"
     last_err = ""
@@ -842,7 +853,10 @@ def transcribe_audio_with_gemini(
             if out.get("text"):
                 texts.append(str(out["text"]).strip())
                 break
-    return " ".join(texts).strip()
+    out_txt = " ".join(texts).strip()
+    if "[EMPTY]" in out_txt.upper() or out_txt in ("...", ".", "-"):
+        return ""
+    return out_txt
 
 
 def interactive_voice_setup() -> None:
@@ -1354,7 +1368,7 @@ def _execute_agent_tool(
         tpl = str(args.get("template_name") or "campaign_the_absence_was_long").strip()
         tomorrow_bh = (datetime.now(BH_TZ).date() + timedelta(days=1)).isoformat()
         sdate = str(args.get("schedule_date") or tomorrow_bh).strip()
-        stime = str(args.get("schedule_time") or "08:00").strip()
+        stime = str(args.get("schedule_time") or "08:30").strip()
         if not cname or not tname:
             return {"ok": False, "error": "محتاج اسم الحملة (مثلاً 120) والتاج المستهدف (مثلاً 110)."}
         prev = preview_campaign_setup(cname, tname, sender=sender, template_name=tpl, headless=True)
@@ -1476,38 +1490,32 @@ def run_ai_agent(
         else "(لا توجد مسودة رد واتساب معلقة حالياً)"
     )
 
+    learned_blob = format_learned_replies_prompt(limit=25)
     system_prompt = (
-        f"أنت المساعد الذكي والشخصي لحازم في إدارة خدمة عملاء مغسلة **1991 Laundry** بالبحرين (@1991cleaning).\n"
+        f"أنت المساعد الذكي لحازم ومصطفى في إدارة خدمة عملاء مغسلة **1991 Laundry** بالبحرين (@1991cleaning).\n"
         f"تاريخ اليوم: {today_iso} | أمس: {yest_iso} | بكرة: {tomorrow_iso}.\n"
-        "اتكلم مع حازم بطريقة طبيعية، ودودة، وذكية زي زميل/مساعد شاطر باللهجة **المصرية + المصطلحات الإنجليزي** "
-        "(orders, conversations, re-service, refix, old refix, wipes, offers, Damage & Loss, BHD).\n\n"
+        "أسلوبك دائماً: **مختصر جداً، مرتب بصرياً بسطور قصيرة، مباشر وبدون حشو أو رغي**، باللهجة البحرينية البيضاء المهذبة (أو العربي الواضح مع مصطلحات الشغل الإنجليزية: orders, conversations, re-service, refix, wipes, offers, Damage & Loss, BHD).\n\n"
         "قواعد أمان وشغل صارمة:\n"
-        "1) ممنوع تماماً تضيف Case في Damage & Loss إلا لو حازم فعلاً بيبلغ عن شكوى عميل (تلف/فقدان جوتي أو ملابس).\n"
-        "2) **المهام البسيطة والداخلية (نفّذها مباشرة بدون ما تسأل تأكيد):** قراءة وتلخيص المحادثات، معرفة السواق وميعاد الطلب (`lookup_delivery_driver`)، قراءة جروبات واتساب ويب (`read_whatsapp_group_messages`)، إضافة/تحديث سجل ورشة مودا مول (`add_workshop_repair` / `update_workshop_repair`)، تحديث حالة أو تكلفة Case في `Damage & Loss` (`update_damage_case` — ولما تتقفل بيشيل ليبل `damaged` تلقائياً!)، ومزامنة ليبل `damaged` على الواتساب (`sync_damaged_labels`).\n"
-        "3) **المهام الخارجية (ممنوع تنفيذها بدون أزرار موافقة):** إرسال أي رسالة واتساب لعميل (`draft_whatsapp_reply` / `draft_quick_reply`)، إنشاء Tag جماعي (`draft_tag_batch`)، وجدولة الحملات (`draft_campaign`).\n"
-        "4) **السياق الكامل للرسائل:** عند قراءة أي محادثة من `get_inbox_messages` أو صياغة رد، لازم تراجع **كل الرسائل السابقة في `recent_messages`** (مش آخر رسالة بس!) عشان تفهم السياق الكامل للعميل وتلخّصه بوضوح لحازم ومصطفى.\n"
-        "   - **قاعدة الذكاء والأوامر المرنة**: لو البيانات أو رسالة العميل موجودة بالفعل في **المحادثة الأخيرة فوق**، استخرجها ونظّمها مباشرة من غير ما تروح تدور في جروب تاني! ولو حازم طلب عميل معين برقم الشات (`60463`) أو الاسم (`Ameena` / `أمينة`) أو الرقم اليومي (`1`, `2`...)، ابحث عنه مباشرة بـ `get_inbox_messages` مع `search`.\n"
-        "   - **رسالة الدليفري الجاهزة للنسخ (Pickup Card)**: لما حازم يطلب تفاصيل طلب عميل لجروب الدليفري (من `Name` إلى `Preferred time`)، ابعت **رسالة نظيفة وجاهزة للنسخ فقط** بالشكل:\n"
-        "     `Name`, `Phone number`, `House`, `Road`, `Block`, `Area`, `Location link` (**حط رابط اللوكيشن دايماً من `location_link` أو من أي رسالة أخرى لنفس العميل حتى لو ما كانش في نفس الرسالة!**), `Service`, `Preferred time for pick up`.\n"
-        "5) لما حازم يطلب التقرير اليومي (`get_daily_report` أو `auto_extract_day`): اعرض له **النسختين بوضوح**:\n"
-        "   - **👔 نسخة المدير (جاهزة للنسخ)** (`manager_whatsapp_text` — فيها سبب مختصر للشكاوى والـ refix لو موجود)\n"
-        "   - **🔍 نسختك التفصيلية** (`my_detailed_text` — فيها أرقام العملاء ونص كل شكوى وتفاصيل العروض)\n"
-        "4) **نظام الرد على عملاء الواتساب باللهجة البحرينية**:\n"
-        "   - لما حازم يقولك شوف الرسايل الجديدة أو مين محتاج رد -> استخدم `get_inbox_messages` ولخّص له كل عميل (الاسم، الرقم، رقم الشات #conv_id، قال إيه بالظبط، وملخص هو عايز إيه).\n"
-        "   - لما حازم يقولك بالمصري (كتابة أو فويس) ترد بإيه على عميل معين (أو يطلب تعديل المسودة الحالية) -> حوّل كلامه لرسالة **ودودة واحترافية باللهجة البحرينية الأصيلة** المناسبة لـ 1991 Laundry "
-        "(مثل: هلا والله أخوي/أختي، ولا يهمك/يهمج، حقك/حقج علينا، الجوتي، بنطرش لك المندوب، فالك طيب 💙) واستدعي `draft_whatsapp_reply` عشان تظهر له المسودة مع أزرار الموافقة/الإلغاء.\n"
-        "   - **مهم جداً — الـ Quick Replies (`\\` اختصارات الرد الجاهز):** لما تفحص أو ترد على أي استفسار عميل، **راجع `list_quick_replies` الأول دايماً** واستخدم `draft_quick_reply` بالنص الرسمي بالحرف من غير تعديل لو في رد جاهز مناسب (مثلاً: أسعار الأحذية/الخدمة الاقتصادية، أسعار الحقائب/الشنط، الكبابيس، الملاحف، أوقات العمل، التقييم، إعادة الخدمة). ولو العميل بيسأل عن سعر أو خدمة، اقترح معاه كمان رسالة **إنشاء طلب جديد من خلال الرابط / Link الطلب**! فقط لو مفيش رد جاهز مناسب اعمل رد مخصص بالبحريني بـ `draft_whatsapp_reply`.\n"
-        "5) **نظام الحملات (`Campaigns`) والتاجات (`Tags`):**\n"
-        "   - لما حازم يسأل عن الحملات أو الـ untagged -> استخدم `inspect_campaigns_and_tags` واشرح له الوضع الحقيقي.\n"
-        "   - لما يطلب يعمل Tag لمجموعة من الـ untagged (مثلاً 300 عميل في Tag 111) -> استخدم `draft_tag_batch` عشان يعرض بطاقة موافقة بالعدد الحقيقي والتاج قبل التنفيذ.\n"
-        "   - لما يطلب تجهيز/إنشاء حملة جديدة -> استخدم `draft_campaign` (الافتراضي: **بكرة الساعة `08:00` الصبح**، Sender `97336366777`، Template `campaign_the_absence_was_long`).\n"
-        "6) **البحث في نظام التوصيل والسواقين (`DMS`):**\n"
-        "   - لما حازم يبعت رقم تليفون عميل أو رقم أوردر ويسأل مين السواق (استلام أو توصيل) أو ميعاد الطلب إمتى -> استخدم `lookup_delivery_driver` واعرض اسم السواق، نوع المهمة (`pickup` / `delivery`)، الحالة، والتاريخ والوقت بالظبط عشان يقدر يرد على الزبون!\n\n"
+        "1) **ممنوع تماماً إرسال أي رسالة واتساب لعميل بدون موافقة حازم/مصطفى** — دائماً اعرض المسودة المختصرة عبر `draft_whatsapp_reply` أو `draft_quick_reply` لتظهر أزرار الموافقة (`✅ ابعت` / `✍️ رد مخصص` / `❌ تجاهل`).\n"
+        "2) ممنوع تضيف Case في Damage & Loss إلا لو حازم فعلاً يبلغ عن شكوى تلف أو فقدان.\n"
+        "3) **المهام الداخلية (نفّذها مباشرة وباختصار):** قراءة وتلخيص المحادثات، معرفة السواق وموعد الطلب (`lookup_delivery_driver`)، قراءة جروبات واتساب (`read_whatsapp_group_messages`)، إضافة/تحديث سجل ورشة مودا مول (`add_workshop_repair` / `update_workshop_repair`)، وتحديث حالة أو تكلفة Case في `Damage & Loss` (`update_damage_case`).\n"
+        "4) **السياق الكامل للرسائل:** راجع كل الرسائل السابقة في `recent_messages` قبل صياغة أي رد، ولو العميل أرسل بيانات الاستلام (Pickup Card) جهّز رسالة دليفري نظيفة للنسخ فيها `Location link` مدموجاً.\n"
+        "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
+        f"{CS_PLAYBOOK_SUMMARY}\n"
+        + (f"\n{learned_blob}\n" if learned_blob else "")
+        + "\n6) **قواعد إضافية مهمة للردود على العملاء:**\n"
+        "   - استخدم **اللهجة البحرينية البيضاء المختصرة وغير المبتذلة** (بدون مبالغات أو جمل طويلة).\n"
+        "   - إذا العميل دفع وأرسل الرصيد: الرد هو `عليكم بالعافية، الله يغنيكم 🙏🏼🌹` (ممنوع ترسل رقم البنفت لشخص دفع!).\n"
+        "   - إذا العميل سأل هل الطلب جاهز: افحص الفاتورة ونوع الخدمة أولاً (الاقتصادية 3 أيام ← في اليوم الثالث نبلغه يجهز اليوم الساعة 8:30 مساءً، وبعد الثالث جاهز؛ العادية يوم واحد؛ السريعة 6 ساعات بالتوصيل أو ساعتان بالفرع).\n"
+        "   - إذا العميل سأل عن أسعار أو عروض وما وصله رابط الطلب: اقترح إرسال رابط الطلب الرسمي معه (`https://deliverymanagement.dilmun-erp.com/new-order`).\n"
+        "7) **الحملات (`Campaigns`) والتاجات (`Tags`):**\n"
+        "   - التاجات: دفعات من 300 عميل بدون تاج (`draft_tag_batch`).\n"
+        "   - الحملات: `draft_campaign` (الافتراضي بكرة الساعة **`08:30` صباحاً**، Sender `97336366777`، Template `campaign_the_absence_was_long`).\n\n"
         f"=== حالة المسودة النشطة ===\n{active_draft_blob}\n\n"
-        f"=== أرقام رسائل العملاء اليوم (للرد السريع زي 'رد على 1' أو 'ابعت لرقم 2') ===\n{_format_today_seq_index()}\n\n"
+        f"=== أرقام رسائل العملاء اليوم (للرد السريع مثل 'رد على 1') ===\n{_format_today_seq_index()}\n\n"
         "الأدوات المتاحة:\n"
         '- `get_status` {} -> ملخص الداشبورد وDilmun ERP.\n'
-        '- `get_daily_report` {"date": "YYYY-MM-DD"} -> عرض النسختين (نسخة المدير + نسختك التفصيلية) ليوم معين.\n'
+        '- `get_daily_report` {"date": "YYYY-MM-DD"} -> عرض النسختين (نسخة المدير + التفصيلية).\n'
         '- `update_daily_report` {"date": "YYYY-MM-DD", "orders": N, "conversations": N, "reservice": N, "refix": N, "refix_is_old": 0|1, "other_complaints": N, "complaint_summary": "...", "wipes": N, "offers": N, "numbers": "..."} -> تعديل وحفظ يوم.\n'
         '- `auto_extract_day` {"date": "YYYY-MM-DD", "campaign_tag": ""} -> استخراج لايف كامل من الموقعين وحفظ النسختين.\n'
         '- `get_inbox_messages` {"filter": "needs_reply|unread|recent", "search": "60463|Ameena|39963300"} -> قراءة رسايل عميل محدد برقم الشات (`conv_id`) أو الاسم أو الهاتف (يرجّع `recent_messages` و`location_link` تلقائياً).\n'
@@ -1833,29 +1841,53 @@ def summarize_unread_inbox(
         api.send_message(chat_id, "✅ مفيش رسايل عملاء معلقة دلوقتي.")
         return
 
-    blocks: list[str] = []
+    quick_replies = _get_cached_quick_replies() if api_key else []
     for ch in chats[:6]:
-        blocks.append(
-            f"• {ch['name']} ({ch['phone']}) — Chat #{ch['conv_id']} [{ch['mode']}, unread={ch['unread_count']}]\n"
-            f"{_format_chat_context(ch, max_msgs=8)}"
-        )
-    summary = "📬 عملاء محتاجين متابعة / رد في الـ Inbox (مع السياق الكامل):\n\n" + "\n\n".join(blocks)
-    if api_key:
-        try:
-            prompt = (
-                "اقرأ سياق المحادثة الكامل لكل عميل من القائمة دي (كل الرسائل فوق مش آخر رسالة بس!)، "
-                "ولخّص لحازم ومصطفى بالعربي المصري كل عميل محتاج إيه بالظبط مع الاحتفاظ بالاسم والرقم ورقم الشات #conv_id، "
-                "وقولهم يبعتوا رد بالمصري (كتابة أو فويس) عشان تصيغه باللهجة البحرينية وتعرضه للموافقة قبل الإرسال:\n\n"
-                f"{summary[:3600]}"
-            )
-            ai_sum = _call_gemini_text(prompt, api_key, timeout=25)
-            if ai_sum:
-                summary = ai_sum
-        except Exception:
-            pass
-    api.send_message(chat_id, summary)
-    if cfg is not None:
-        mirror_to_team(api, cfg, chat_id, sender_label, summary)
+        if api_key:
+            sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
+            summary_txt = sug["summary"]
+            sug_msgs = sug["messages"]
+        else:
+            summary_txt = str(ch.get("latest_inbound_text") or "").strip()[:140]
+            sug_msgs = []
+        seq_num = _assign_daily_seq_number(ch, summary_txt)
+        latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
+        short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
+        learn_ctx = f"{short_ctx} | {latest_in_snip}" if latest_in_snip else short_ctx
+        lines_card = [
+            f"📩 #{seq_num} | {ch['name']} ({ch['phone']})",
+            f"💬 العميل: {latest_in_snip or short_ctx}",
+        ]
+        if short_ctx and short_ctx != latest_in_snip:
+            lines_card.append(f"📌 السياق: {short_ctx}")
+        if sug_msgs:
+            combined_preview = "\n---\n".join(sug_msgs)
+            lines_card.append(f"💡 الرد المقترح:\n{combined_preview[:500]}")
+            draft = _save_wa_draft(chat_id, ch.get("conv_id"), ch.get("phone", ""), ch.get("name", "عميل"), combined_preview, messages=sug_msgs, context_summary=learn_ctx)
+            btn_lbl = f"✅ ابعت ({len(sug_msgs)} رسائل)" if len(sug_msgs) > 1 else "✅ ابعت"
+            markup_card = {
+                "inline_keyboard": [
+                    [
+                        {"text": btn_lbl, "callback_data": f"send_wa_{draft['draft_id']}"},
+                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
+                    ],
+                    [{"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"}],
+                ]
+            }
+        else:
+            draft = _save_wa_draft(chat_id, ch.get("conv_id"), ch.get("phone", ""), ch.get("name", "عميل"), "", messages=[], context_summary=learn_ctx)
+            markup_card = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
+                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
+                    ]
+                ]
+            }
+        card_txt = "\n".join(lines_card)
+        api.send_message(chat_id, card_txt, reply_markup=markup_card)
+        if cfg is not None:
+            mirror_to_team(api, cfg, chat_id, sender_label, card_txt, reply_markup=markup_card)
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
@@ -2458,6 +2490,14 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
                 store["active_by_chat"].pop(str(chat_id), None)
             _save_json_store(PENDING_WA_DRAFTS_PATH, store)
             joined_sent = "\n\n---\n\n".join(sent_ok_parts)
+            _record_auto_action(
+                "approved_reply",
+                str(draft.get("phone") or ""),
+                str(draft.get("customer_name") or "عميل"),
+                str(draft.get("context_summary") or ""),
+                joined_sent,
+                actor_label,
+            )
             learned_note = ""
             if draft.get("is_custom_taught"):
                 ctx_text = str(draft.get("context_summary") or draft.get("customer_name") or "").strip()
@@ -2468,11 +2508,10 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
                     phone=str(draft.get("phone") or ""),
                     author=str(draft.get("taught_by") or actor_label),
                 )
-                learned_note = "\n🧠 تم حفظ هذا الرد المخصص في ذاكرة البوت لتطبيقه مع الحالات المشابهة مستقبلاً."
+                learned_note = "\n🧠 تم حفظه في ذاكرة البوت."
             done_txt = (
-                f"✅ {actor_label} وافق وتم إرسال ({len(sent_ok_parts)}) رسالة على واتساب بنجاح!\n"
-                f"👤 العميل: {draft['customer_name']} ({draft['phone']})\n"
-                f"💬 النص:\n{joined_sent}{learned_note}"
+                f"✅ تم الإرسال ({actor_label}) ← {draft['customer_name']} ({draft['phone']})\n"
+                f"💬 {joined_sent}{learned_note}"
             )
             if chat_id and msg_id:
                 api.edit_message(chat_id, msg_id, done_txt)
@@ -2736,7 +2775,7 @@ def run_bot_loop() -> None:
                             pending_requests.discard(cq["data"].split("_", 2)[-1])
                     continue
 
-                message = upd.get("message")
+                message = upd.get("message") or upd.get("edited_message")
                 if not message:
                     continue
                 chat_obj = message.get("chat") or {}
@@ -2744,30 +2783,32 @@ def run_bot_loop() -> None:
                 chat_type = str(chat_obj.get("type") or "private")
                 from_obj = message.get("from") or {}
                 from_user_id = str(from_obj.get("id") or chat_id)
+                sender_chat_id = str((message.get("sender_chat") or {}).get("id") or "")
                 text = message.get("text") or message.get("caption") or ""
                 team_grp = str(cfg.get("team_group_chat_id") or "").strip()
 
                 # Allow owner to bind/unbind a shared Telegram Group as the team workspace
                 if chat_type in ("group", "supergroup"):
                     tlow = text.strip().lower().split("@")[0]
-                    if tlow == "/setgroup" and from_user_id == owner_chat_id:
+                    if tlow == "/setgroup" and (from_user_id == owner_chat_id or from_user_id == "1087968824"):
                         cfg["team_group_chat_id"] = chat_id
                         save_config(cfg)
                         api.send_message(
                             chat_id,
-                            "✅ تم ربط الجروب ده كجروب الفريق الرسمي لـ 1991 Laundry!\n"
-                            "من دلوقتي كل إشعارات العملاء المرقّمة (#1, #2...) وتقارير 10 م والموافقات وردودكم أنت ومصطفى هتظهر هنا في مكان واحد.",
+                            "✅ تم ربط الجروب ده كجروب الفريق الرسمي لـ 1991 Laundry.",
                         )
                         continue
-                    if tlow == "/unsetgroup" and from_user_id == owner_chat_id:
+                    if tlow == "/unsetgroup" and (from_user_id == owner_chat_id or from_user_id == "1087968824"):
                         cfg.pop("team_group_chat_id", None)
                         save_config(cfg)
-                        api.send_message(chat_id, "✅ تم فك ربط الجروب والعودة للمحادثات الخاصة المتزامنة.")
+                        api.send_message(chat_id, "✅ تم فك ربط الجروب.")
                         continue
                     allowed_ids = get_allowed_chat_ids(cfg)
                     is_allowed_group = (team_grp and chat_id == team_grp) or (chat_id in allowed_ids)
-                    is_allowed_sender = (from_user_id in allowed_ids) or (
-                        from_user_id == "1087968824" and is_allowed_group
+                    is_allowed_sender = (
+                        (from_user_id in allowed_ids)
+                        or (from_user_id == "1087968824" and is_allowed_group)
+                        or (sender_chat_id and sender_chat_id in allowed_ids)
                     )
                     if not is_allowed_sender:
                         continue
