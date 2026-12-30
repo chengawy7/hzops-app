@@ -404,6 +404,131 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_CLOSING_EMOJI_CHARS = set(
+    "❤♥💙🤍💚💛💜💗💖💕💞💓💘💝👍👌✅☑✔🙏🌹🌸💐🌷🌺😊🥰😍🫡🤝👏🙌✨⭐🌟🫶🏻🏼🏽🏾🏿\ufe0f\u200d "
+)
+_FORBIDDEN_CLOSING_CHARS = set("?؟❓❔!👎😡😠🤬💔😢😭")
+_CLOSING_ACK_PHRASES = {
+    "شكرا",
+    "شكرا جزيلا",
+    "مشكور",
+    "مشكورين",
+    "مشكوره",
+    "يعطيك العافيه",
+    "يعطيكم العافيه",
+    "الله يعافيك",
+    "الله يعافيكم",
+    "جزاك الله خير",
+    "جزاكم الله خير",
+    "ما قصرت",
+    "ما قصرتوا",
+    "ماقصرت",
+    "ماقصرتوا",
+    "تمام",
+    "تمام شكرا",
+    "تمام مشكور",
+    "اوكي",
+    "اوك",
+    "طيب",
+    "حاضر",
+    "ان شاء الله",
+    "انشالله",
+    "ان شاءالله",
+    "باذن الله",
+    "رحم الله والديك",
+    "تسلم",
+    "تسلمون",
+    "يسلمو",
+    "عساكم ع القوه",
+    "عساكم على القوه",
+    "احسنت",
+    "احسنتم",
+    "thanks",
+    "thank you",
+    "thank u",
+    "thx",
+    "ty",
+    "tysm",
+    "ok",
+    "okay",
+    "k",
+    "kk",
+    "ok thanks",
+    "okay thanks",
+    "ok thank you",
+    "okay thank you",
+    "noted",
+    "noted thanks",
+    "noted thank you",
+    "got it",
+    "perfect",
+    "perfect thanks",
+    "perfect thank you",
+    "great thanks",
+    "alright",
+    "all good",
+    "appreciate it",
+    "will do",
+    "inshallah",
+    "in sha allah",
+}
+
+
+def _normalize_closing_phrase(txt: str) -> str:
+    s = str(txt or "").strip().lower()
+    # Strip positive emojis & punctuation around short closing words
+    s = "".join(ch for ch in s if ch not in _CLOSING_EMOJI_CHARS and ch not in ".,،؛:-_~")
+    s = re.sub(r"[\u064b-\u065f\u0670\u0640]", "", s)  # strip tashkeel & tatweel
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _detect_conversation_ended_signal(ch: dict[str, Any]) -> str | None:
+    """Detect when a customer clearly ended the conversation (reaction, sticker, ❤️/👍/✅, or closing thanks/ok)
+    so the bot marks the chat as Read immediately without bothering Hazem or calling Gemini.
+    """
+    rec = ch.get("recent_messages") or []
+    if not rec:
+        return None
+    last_msg = rec[-1]
+    if last_msg.get("from") != "customer":
+        return None
+
+    m_type = str(last_msg.get("type") or ch.get("latest_inbound_type") or "").strip().lower()
+    raw_txt = str(last_msg.get("text") or ch.get("latest_inbound_text") or "").strip()
+    low_txt = raw_txt.lower()
+
+    # 1) WhatsApp Reaction (❤️, 👍, ✅, etc.) -> ALWAYS end-of-turn acknowledgment
+    if m_type == "reaction" or low_txt == "[reaction]":
+        return "رياكشن من العميل"
+
+    # Check if 1991 Laundry already spoke earlier in the thread (so we don't close a brand-new opener)
+    had_laundry_reply = any(m.get("from") == "laundry" for m in rec[:-1])
+
+    # 2) WhatsApp Sticker sent after laundry reply
+    if (m_type == "sticker" or low_txt == "[sticker]") and had_laundry_reply:
+        return "ستيكر ختامي من العميل"
+
+    if not raw_txt or any(bad in raw_txt for bad in _FORBIDDEN_CLOSING_CHARS):
+        return None
+
+    # 3) Pure positive/closing emoji message (❤️, 👍, ✅, 🙏, 🌹) after laundry reply
+    if had_laundry_reply and len(raw_txt) <= 16 and all(c in _CLOSING_EMOJI_CHARS for c in raw_txt):
+        return f"إيموجي ختامي ({raw_txt})"
+
+    # 4) Short closing acknowledgment phrase ("شكراً", "انشالله", "تمام", "Thank you", "Ok") after laundry reply
+    # Make sure the customer didn't send multiple unread substantive questions right before it
+    prev_msg = rec[-2] if len(rec) >= 2 else None
+    prev_was_laundry = bool(prev_msg and prev_msg.get("from") == "laundry")
+    if prev_was_laundry and len(raw_txt) <= 40 and not any(ch_d.isdigit() for ch_d in raw_txt):
+        norm_p = _normalize_closing_phrase(raw_txt)
+        if norm_p in _CLOSING_ACK_PHRASES:
+            return f"رد ختامي ({raw_txt})"
+
+    return None
+
+
 def _format_chat_context(ch: dict[str, Any], max_msgs: int = 10) -> str:
     msgs = (ch.get("recent_messages") or [])[-max_msgs:]
     if msgs:
@@ -1490,7 +1615,7 @@ def run_ai_agent(
         else "(لا توجد مسودة رد واتساب معلقة حالياً)"
     )
 
-    learned_blob = format_learned_replies_prompt(limit=25)
+    learned_blob = format_learned_replies_prompt(max_items=25)
     system_prompt = (
         f"أنت المساعد الذكي لحازم ومصطفى في إدارة خدمة عملاء مغسلة **1991 Laundry** بالبحرين (@1991cleaning).\n"
         f"تاريخ اليوم: {today_iso} | أمس: {yest_iso} | بكرة: {tomorrow_iso}.\n"
@@ -1648,20 +1773,42 @@ def check_and_notify_new_inbox_messages(
         return
     quick_replies = _get_cached_quick_replies() if api_key else []
 
-    for ch in new_alerts[:6]:
+    for ch in new_alerts[:8]:
+        # Fast path: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
+        ended_reason = _detect_conversation_ended_signal(ch)
+        if ended_reason and ch.get("conv_id"):
+            try:
+                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                _record_auto_action(
+                    "auto_read",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ended_reason),
+                    "",
+                    ended_reason,
+                )
+                note_msg = f"👁️ مقروءة تلقائياً: {ch.get('name')} ({ch.get('phone')}) — {ended_reason}"
+                for target_uid in recipients:
+                    api.send_message(target_uid, note_msg)
+                continue
+            except Exception:
+                pass
+
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
             summary_txt = sug["summary"]
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
+            sug_source = sug.get("source") or "none"
         else:
             triage = "needs_human"
             summary_txt = _format_chat_context(ch, max_msgs=8)
             sug_msgs = []
             sug_labels = []
+            sug_source = "none"
 
-        # 1) No reply needed (e.g. reaction / thank you) -> mark Read only (never sends a message) & brief 1-line notice
+        # 1) No reply needed (e.g. reaction / thank you / completed bot booking) -> mark Read directly
         if triage == "no_reply" and ch.get("conv_id"):
             try:
                 http_mark_whatsapp_chat_read(int(ch["conv_id"]))
@@ -1673,23 +1820,58 @@ def check_and_notify_new_inbox_messages(
                     "",
                     summary_txt,
                 )
-                short_sum = str(summary_txt or "").replace("\n", " ").strip()[:90]
-                note_msg = f"👁️ مقروءة (بدون رد): {ch.get('name')} ({ch.get('phone')}) — {short_sum}"
+                short_sum = str(summary_txt or "").replace("\n", " ").strip()[:80]
+                note_msg = f"👁️ مقروءة: {ch.get('name')} ({ch.get('phone')}) — {short_sum}"
                 for target_uid in recipients:
                     api.send_message(target_uid, note_msg)
                 continue
             except Exception:
                 pass
 
-        # 2) ALL outgoing replies (even routine Quick Replies!) ALWAYS require explicit approval first
+        # 2) Official Quick Reply (prices, order link, hours, branches, delivery, offers) -> send directly!
+        if triage == "auto_quick_reply" and sug_source == "quick_reply" and sug_msgs and ch.get("conv_id"):
+            auto_ok = True
+            for i_m, m_txt in enumerate(sug_msgs):
+                if i_m > 0:
+                    time.sleep(0.8)
+                r_auto = send_whatsapp_inbox_reply(
+                    conv_id=ch.get("conv_id"),
+                    phone=ch.get("phone", ""),
+                    message_text=m_txt,
+                    headless=True,
+                )
+                if not r_auto.get("ok"):
+                    auto_ok = False
+                    break
+            if auto_ok:
+                lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
+                sent_preview = "\n---\n".join(m[:220] for m in sug_msgs)
+                _record_auto_action(
+                    "auto_reply",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ""),
+                    sent_preview,
+                    lbl_str,
+                )
+                latest_in_short = str(ch.get("latest_inbound_text") or summary_txt).replace("\n", " ").strip()[:110]
+                note_msg = (
+                    f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n"
+                    f"💬 العميل: {latest_in_short}\n"
+                    f"✅ أُرسل: {lbl_str}"
+                )
+                for target_uid in recipients:
+                    api.send_message(target_uid, note_msg)
+                continue
+
+        # 3) Custom / non-Quick-Reply / complaints / special requests -> ALWAYS ask Hazem first (concise card)
         seq_num = _assign_daily_seq_number(ch, summary_txt)
         latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
         learn_ctx = f"{short_ctx} | {latest_in_snip}" if latest_in_snip else short_ctx
-        tag_icon = "⚡" if triage == "auto_quick_reply" else "📩"
 
         alert_lines = [
-            f"{tag_icon} #{seq_num} | {ch['name']} ({ch['phone']})",
+            f"📩 #{seq_num} | {ch['name']} ({ch['phone']})",
             f"💬 العميل: {latest_in_snip or short_ctx}",
         ]
         if short_ctx and short_ctx != latest_in_snip:
@@ -1841,15 +2023,79 @@ def summarize_unread_inbox(
         api.send_message(chat_id, "✅ مفيش رسايل عملاء معلقة دلوقتي.")
         return
 
+    auto_cleared: list[str] = []
+    actionable_chats: list[dict[str, Any]] = []
+    for ch in chats:
+        ended_reason = _detect_conversation_ended_signal(ch)
+        if ended_reason and ch.get("conv_id") and int(ch.get("unread_count") or 0) > 0:
+            try:
+                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                _record_auto_action(
+                    "auto_read",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ended_reason),
+                    "",
+                    ended_reason,
+                )
+                auto_cleared.append(f"{ch.get('name')} ({ch.get('phone')}) [{ended_reason}]")
+                continue
+            except Exception:
+                pass
+        actionable_chats.append(ch)
+
+    if auto_cleared:
+        clr_msg = "👁️ تم تعليم المنتهية كمقروءة مباشرة:\n• " + "\n• ".join(auto_cleared)
+        api.send_message(chat_id, clr_msg)
+        if cfg is not None:
+            mirror_to_team(api, cfg, chat_id, sender_label, clr_msg)
+
+    if not actionable_chats:
+        api.send_message(chat_id, "✅ كل المحادثات المنتهية اتعلّمت مقروءة، ومفيش رسائل تحتاج رد حالياً.")
+        return
+
     quick_replies = _get_cached_quick_replies() if api_key else []
-    for ch in chats[:6]:
+    for ch in actionable_chats[:6]:
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
+            triage = sug.get("triage") or "needs_human"
             summary_txt = sug["summary"]
             sug_msgs = sug["messages"]
+            sug_labels = sug["qr_labels"]
+            sug_source = sug.get("source") or "none"
         else:
+            triage = "needs_human"
             summary_txt = str(ch.get("latest_inbound_text") or "").strip()[:140]
             sug_msgs = []
+            sug_labels = []
+            sug_source = "none"
+
+        if triage == "no_reply" and ch.get("conv_id") and int(ch.get("unread_count") or 0) > 0:
+            try:
+                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                _record_auto_action("auto_read", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), "", summary_txt)
+                api.send_message(chat_id, f"👁️ مقروءة: {ch.get('name')} ({ch.get('phone')}) — {summary_txt[:80]}")
+                continue
+            except Exception:
+                pass
+
+        if triage == "auto_quick_reply" and sug_source == "quick_reply" and sug_msgs and ch.get("conv_id"):
+            auto_ok = True
+            for i_m, m_txt in enumerate(sug_msgs):
+                if i_m > 0:
+                    time.sleep(0.8)
+                r_auto = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=m_txt, headless=True)
+                if not r_auto.get("ok"):
+                    auto_ok = False
+                    break
+            if auto_ok:
+                lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
+                _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), "\n---\n".join(m[:220] for m in sug_msgs), lbl_str)
+                done_q = f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n💬 العميل: {str(ch.get('latest_inbound_text') or '')[:100]}\n✅ أُرسل: {lbl_str}"
+                api.send_message(chat_id, done_q)
+                if cfg is not None:
+                    mirror_to_team(api, cfg, chat_id, sender_label, done_q)
+                continue
         seq_num = _assign_daily_seq_number(ch, summary_txt)
         latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
@@ -2714,7 +2960,7 @@ def run_bot_loop() -> None:
     api = TelegramAPI(token)
     owner_chat_id = str(cfg.get("chat_id") or "").strip()
     interval_sec = max(300, int(cfg.get("check_interval_minutes") or 30) * 60)
-    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 5) * 60)
+    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 10) * 60)
     last_check = 0.0
     last_inbox_check = 0.0
     inbox_seeded = False
