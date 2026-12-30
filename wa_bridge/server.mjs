@@ -42,12 +42,39 @@ const WATCHED_GROUP_KEYWORDS = [
   "damage",
   "damaged",
   "lost",
+  "compensation",
+  "compensate",
+  "تعويض",
+  "تعويضات",
+  "complain",
+  "complains",
+  "complaint",
+  "شكاوي",
+  "شكاوى",
   "delivery",
   "customer service",
   "inquiries",
   "inquiry",
 ];
-const IMAGE_SAVE_KEYWORDS = ["loving my bag", "love my bag", "shoes before", "before", "قبل الغسيل", "damage", "damaged", "lost"];
+const IMAGE_SAVE_KEYWORDS = [
+  "loving my bag",
+  "love my bag",
+  "shoes before",
+  "before",
+  "قبل الغسيل",
+  "damage",
+  "damaged",
+  "lost",
+  "compensation",
+  "compensate",
+  "تعويض",
+  "تعويضات",
+  "complain",
+  "complains",
+  "complaint",
+  "شكاوي",
+  "شكاوى",
+];
 const WATCHED_DM_PHONES = ["66988803"];
 
 function isWatchedDm(jid) {
@@ -638,6 +665,12 @@ function shutdown() {
 
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+process.on("unhandledRejection", (reason) => {
+  console.warn("[WA-Bridge] Handled transient rejection:", reason?.message || reason);
+});
+process.on("uncaughtException", (err) => {
+  console.warn("[WA-Bridge] Handled transient exception:", err?.message || err);
+});
 
 loadStore();
 server.listen(PORT, HOST, () => {
