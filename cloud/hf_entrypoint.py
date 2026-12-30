@@ -146,7 +146,7 @@ def hydrate_config_from_env() -> None:
         cfg["allowed_chat_ids"] = existing_allowed
 
     cfg.setdefault("check_interval_minutes", 30)
-    cfg.setdefault("inbox_check_minutes", 5)
+    cfg["inbox_check_minutes"] = int(os.environ.get("INBOX_CHECK_MINUTES") or cfg.get("inbox_check_minutes") or 10)
     cfg["enabled_auto_playwright_sync"] = True
 
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
