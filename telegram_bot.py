@@ -34,7 +34,10 @@ import requests
 
 from app import import_inbox_folder
 from backend.attribution import normalize_bh_phone
-from backend.http_erp_client import http_mark_whatsapp_chat_read
+from backend.http_erp_client import (
+    http_find_pending_order_link_followups,
+    http_mark_whatsapp_chat_read,
+)
 from backend.cs_knowledge import (
     CS_PLAYBOOK_SUMMARY,
     delete_learned_reply,
@@ -529,6 +532,99 @@ def _detect_conversation_ended_signal(ch: dict[str, Any]) -> str | None:
     return None
 
 
+def _detect_order_link_trouble_reply(
+    ch: dict[str, Any],
+    quick_replies: list[dict[str, Any]],
+) -> tuple[str, str] | None:
+    """If an order link or 'قدرتوا تسووا الطلب ؟' was recently sent and the customer replies
+    that the link isn't working / they couldn't place the order / 'لا', return the official
+    manual-order Quick Reply ('زودنا' QR #42 / 'زودنا - ملابس' QR #43 / 'customer info' QR #8).
+    """
+    rec = ch.get("recent_messages") or []
+    if len(rec) < 2 or rec[-1].get("from") != "customer":
+        return None
+
+    latest_in = str(rec[-1].get("text") or ch.get("latest_inbound_text") or "").strip()
+    if not latest_in or len(latest_in) > 180:
+        return None
+
+    # Never trigger on complaints, damage, audio, or images
+    if re.search(
+        r"(خرب|اخترب|تلف|دمج|بقعة|بقع|مفقود|ضايع|شكوى|تعويض|معصب|damage|stain|lost|missing|refund|complaint|\[audio\]|\[image\]|😡|😠)",
+        latest_in,
+        re.I,
+    ):
+        return None
+
+    laundry_texts = [str(m.get("text") or "") for m in rec[:-1] if m.get("from") == "laundry"]
+    had_order_link = any("deliverymanagement.dilmun-erp.com/new-order" in t.lower() for t in laundry_texts)
+    asked_gidartaw = any("قدرتوا" in t for t in laundry_texts[-3:])
+    if not (had_order_link or asked_gidartaw):
+        return None
+
+    # Don't re-send if we already sent the manual form right before
+    if any(("زودونا ب" in t or "Please provide us with the following information" in t) for t in laundry_texts[-2:]):
+        return None
+
+    norm_in = _normalize_closing_phrase(latest_in)
+    trouble_hit = bool(
+        re.search(
+            r"(ما\s*قدرت|ماقدرت|ما\s*يشتغل|مايشتغل|مو\s*شغال|مش\s*شغال|ما\s*يفتح|مايفتح|مو\s*راضي|ما\s*صار|ما\s*ضبط|ما\s*عرفت|ماعرف|مشكله|مشكلة|يعلق|علق|خطأ|ايرور|مو\s*قاعد\s*يصير|ما\s*يصير|not\s*working|doesn'?t\s*work|not\s*opening|can'?t\s*order|unable|error|problem\s*with\s*link)",
+            latest_in,
+            re.I,
+        )
+    )
+    direct_no_after_gidartaw = asked_gidartaw and norm_in in {
+        "لا",
+        "لا والله",
+        "للحين",
+        "للحين لا",
+        "لا للاسف",
+        "ما قدرت",
+        "ماقدرت",
+        "لا ما قدرت",
+        "لا ماقدرت",
+        "no",
+        "not yet",
+        "nope",
+    }
+    if not (trouble_hit or direct_no_after_gidartaw):
+        return None
+
+    qr_by_id = {str(q.get("id")): q for q in quick_replies}
+    is_english = bool(re.search(r"[a-zA-Z]{2,}", latest_in)) and not bool(re.search(r"[\u0600-\u06FF]", latest_in))
+    full_thread_txt = "\n".join(str(m.get("text") or "") for m in rec)
+    is_clothes = bool(
+        re.search(r"(ملابس|ثوب|ثياب|عباية|عبايه|غترة|غتره|جاكيت|بدلة|بدله|فستان|بيجامة|بيجامه|قميص|بنطلون)", full_thread_txt)
+    )
+
+    if is_english and qr_by_id.get("8"):
+        return str(qr_by_id["8"]["body"]).strip(), "customer info (QR #8)"
+    if is_clothes and qr_by_id.get("43"):
+        return str(qr_by_id["43"]["body"]).strip(), "زودنا - ملابس (QR #43)"
+    if qr_by_id.get("42"):
+        return str(qr_by_id["42"]["body"]).strip(), "زودنا (QR #42)"
+    if qr_by_id.get("4"):
+        return str(qr_by_id["4"]["body"]).strip(), "معلومات العميل (QR #4)"
+
+    fallback_form = (
+        "زودونا ب \n"
+        "Name:\n"
+        "Phone number:\n\n"
+        "House:\n"
+        "Road: \n"
+        "Block: \n"
+        "Area:\n"
+        "Location link: \n\n"
+        "Service:\n\n"
+        "preferred time for pick up \n"
+        "9-12am\n"
+        "3-6pm\n"
+        "6-9pm"
+    )
+    return fallback_form, "زودنا"
+
+
 def _format_chat_context(ch: dict[str, Any], max_msgs: int = 10) -> str:
     msgs = (ch.get("recent_messages") or [])[-max_msgs:]
     if msgs:
@@ -582,6 +678,7 @@ def _suggest_reply_for_chat(
         "- **انتبه جداً لحالة الدفع**: إذا العميل أرسل إيصال دفع / صورة تحويل / قال 'تم / دفعت / حولت / paid' بعد الفاتورة -> **ممنوع** تختار رد رقم البنفت! اختر رد **'عليكم بالعافية / الله يغنيكم'** من الـ Quick Replies (أو اكتبه في `custom_bahraini`).\n"
         "- فقط إذا العميل يسأل كيف يدفع أو لم يدفع بعد -> اختر رد رقم البنفت.\n"
         "- **قاعدة زيادة المبيعات**: أي عميل سأل عن **الأسعار** أو **العروض** (حتى لو البوت رد عليه بالأسعار/العروض وسكت بدون ما يطلب الرابط) ولم يُرسل له رابط الطلب (`#41`) بعد -> صنّفه `auto_quick_reply` واختر `qr_ids: [41]` (أو الأسعار/العروض + `41` إذا لم تُرسل له بعد) عشان نسهل عليه يطلب!\n"
+        "- **قاعدة مشكلة رابط الطلب**: إذا أُرسل للعميل رابط الطلب أو سؤال 'قدرتوا تسووا الطلب ؟' وقال إن الرابط لا يعمل / فيه مشكلة / ما قدر يطلب / قال 'لا' -> صنّفه `auto_quick_reply` واختر `qr_ids: [42]` (`زودنا` — أو `43` للملابس، أو `8` للإنجليزي) لأخذ بيانات الطلب يدوياً!\n"
         "- **لا تصنّف `no_reply`** لعميل تصفح الأسعار أو العروض بدون ما يوصله رابط الطلب (`deliverymanagement.dilmun-erp.com/new-order`)!\n"
         "- فقط إذا لم يوجد أي Quick Reply أو رد معلّم مناسب، اترك `qr_ids` فاضية واكتب رد مختصر وراقٍ بلهجة بحرينية بيضاء (أو إنجليزي مختصر إذا كتب بالإنجليزي) في `custom_bahraini`.\n\n"
         f"{CS_PLAYBOOK_SUMMARY}\n\n"
@@ -1774,7 +1871,7 @@ def check_and_notify_new_inbox_messages(
     quick_replies = _get_cached_quick_replies() if api_key else []
 
     for ch in new_alerts[:8]:
-        # Fast path: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
+        # Fast path 1: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
         ended_reason = _detect_conversation_ended_signal(ch)
         if ended_reason and ch.get("conv_id"):
             try:
@@ -1793,6 +1890,34 @@ def check_and_notify_new_inbox_messages(
                 continue
             except Exception:
                 pass
+
+        # Fast path 2: Customer couldn't order via link / replied 'لا' to 'قدرتوا تسووا الطلب ؟' -> send 'زودونا ب' directly!
+        trouble_qr = _detect_order_link_trouble_reply(ch, quick_replies or _get_cached_quick_replies())
+        if trouble_qr and ch.get("conv_id"):
+            form_txt, form_lbl = trouble_qr
+            r_form = send_whatsapp_inbox_reply(
+                conv_id=ch.get("conv_id"),
+                phone=ch.get("phone", ""),
+                message_text=form_txt,
+                headless=True,
+            )
+            if r_form.get("ok"):
+                _record_auto_action(
+                    "auto_reply",
+                    ch.get("phone", ""),
+                    ch.get("name", ""),
+                    str(ch.get("latest_inbound_text") or ""),
+                    form_txt[:220],
+                    form_lbl,
+                )
+                note_msg = (
+                    f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n"
+                    f"💬 العميل: {str(ch.get('latest_inbound_text') or '')[:110]}\n"
+                    f"✅ أُرسل: {form_lbl}"
+                )
+                for target_uid in recipients:
+                    api.send_message(target_uid, note_msg)
+                continue
 
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
@@ -1935,6 +2060,66 @@ def check_and_notify_new_inbox_messages(
                 api.send_message(target_uid, delivery_card)
 
 
+def check_and_followup_order_links(api: TelegramAPI, cfg: dict[str, Any]) -> None:
+    """Every 10-min check: if an order link was sent >= 20 minutes ago (up to 3h) with NO order
+    confirmation and NO reply, automatically send official Quick Reply #51 ('قدرتوا تسووا الطلب ؟').
+    """
+    if not (cfg.get("enabled_auto_playwright_sync") and is_erp_connector_ready()):
+        return
+    res = http_find_pending_order_link_followups(min_minutes=20.0, max_minutes=180.0)
+    if not res.get("ok"):
+        return
+    candidates = res.get("candidates") or []
+    if not candidates:
+        return
+
+    state = _load_json_store(INBOX_STATE_PATH, {"seen_inbound_ids": []})
+    done_keys: list[str] = [str(x) for x in (state.get("followed_up_link_keys") or []) if x]
+    done_set = set(done_keys)
+
+    qrs = _get_cached_quick_replies()
+    qr_51 = next((q for q in qrs if str(q.get("id")) == "51" or str(q.get("title") or "").strip() == "قدرتوا"), None)
+    followup_text = str((qr_51 or {}).get("body") or "قدرتوا تسووا الطلب ؟").strip()
+    recipients = get_broadcast_targets(cfg)
+
+    changed = False
+    for cand in candidates[:5]:
+        cid = cand.get("conv_id")
+        lmid = cand.get("link_msg_id")
+        key = f"{cid}:{lmid}"
+        if not cid or key in done_set:
+            continue
+        r_send = send_whatsapp_inbox_reply(
+            conv_id=cid,
+            phone=cand.get("phone", ""),
+            message_text=followup_text,
+            headless=True,
+        )
+        if r_send.get("ok"):
+            done_keys.append(key)
+            done_set.add(key)
+            changed = True
+            _record_auto_action(
+                "auto_reply",
+                cand.get("phone", ""),
+                cand.get("name", ""),
+                f"لم يصل تأكيد طلب بعد {int(cand.get('elapsed_min') or 20)} دقيقة من إرسال الرابط",
+                followup_text,
+                "متابعة الرابط (QR #51 قدرتوا)",
+            )
+            note = (
+                f"🔄 متابعة رابط طلب (بعد {int(cand.get('elapsed_min') or 20)} د) | "
+                f"{cand.get('name')} ({cand.get('phone')})\n"
+                f"✅ أُرسل: {followup_text}"
+            )
+            for uid in recipients:
+                api.send_message(uid, note)
+
+    if changed:
+        state["followed_up_link_keys"] = done_keys[-300:]
+        _save_json_store(INBOX_STATE_PATH, state)
+
+
 def _resolve_sender_label(cfg: dict[str, Any], chat_id: str | int, from_user: dict[str, Any] | None = None) -> str:
     if isinstance(from_user, dict):
         fname = str(from_user.get("first_name") or "").strip()
@@ -2056,6 +2241,17 @@ def summarize_unread_inbox(
 
     quick_replies = _get_cached_quick_replies() if api_key else []
     for ch in actionable_chats[:6]:
+        trouble_qr = _detect_order_link_trouble_reply(ch, quick_replies or _get_cached_quick_replies())
+        if trouble_qr and ch.get("conv_id"):
+            form_txt, form_lbl = trouble_qr
+            r_form = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=form_txt, headless=True)
+            if r_form.get("ok"):
+                _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), form_txt[:220], form_lbl)
+                done_f = f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n💬 العميل: {str(ch.get('latest_inbound_text') or '')[:100]}\n✅ أُرسل: {form_lbl}"
+                api.send_message(chat_id, done_f)
+                if cfg is not None:
+                    mirror_to_team(api, cfg, chat_id, sender_label, done_f)
+                continue
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2977,11 +3173,17 @@ def run_bot_loop() -> None:
             # Responsive Inbox new-message watcher (seeds silently on startup so old chats never spam)
             if owner_chat_id and (now - last_inbox_check >= inbox_interval_sec):
                 last_inbox_check = now
+                is_first_seed = not inbox_seeded
                 try:
-                    check_and_notify_new_inbox_messages(api, cfg, seed_only=not inbox_seeded)
+                    check_and_notify_new_inbox_messages(api, cfg, seed_only=is_first_seed)
                     inbox_seeded = True
                 except Exception as exc:
-                    print(f"[Warn] Inbox watch error: {exc}")
+                    print(f"[Warn] Inbox watch error: {exc}", flush=True)
+                if not is_first_seed:
+                    try:
+                        check_and_followup_order_links(api, cfg)
+                    except Exception as exc:
+                        print(f"[Warn] Order link follow-up error: {exc}", flush=True)
 
             # Single End-of-Day routine at 22:00 (10:00 PM) Bahrain time (NO 30-min spam!)
             if owner_chat_id and (now - last_check >= 60):
