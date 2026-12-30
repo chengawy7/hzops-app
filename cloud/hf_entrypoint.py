@@ -31,6 +31,7 @@ from backend.playwright_sync import DEFAULT_STORAGE_STATE, import_storage_state,
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 HF_DATA_REPO = os.environ.get("HF_DATA_REPO", "").strip()
 BACKUP_INTERVAL_SEC = max(60, int(os.environ.get("BACKUP_INTERVAL_SEC", "180")))
@@ -81,7 +82,7 @@ def restore_core_files_fast() -> None:
         if tar_p.exists() and tar_p.is_file():
             try:
                 with tarfile.open(tar_p, "r:gz") as tf:
-                    tf.extractall(path=DATA_DIR)
+                    tf.extractall(path=DATA_DIR, filter="data")
                 print("[HF] Extracted wa_auth.tar.gz ✓")
             except Exception as exc:
                 print(f"[HF] wa_auth.tar.gz extract warning: {exc}")
@@ -94,6 +95,7 @@ def restore_uploads_background() -> None:
     """Download case photos in the background AFTER Web & Telegram Bot are already live."""
     if not (HF_TOKEN and HF_DATA_REPO):
         return
+    time.sleep(12)
     try:
         from huggingface_hub import snapshot_download
 
