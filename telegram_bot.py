@@ -1562,16 +1562,22 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = []
             sug_labels = []
 
-        # Autonomous handling: 1) No reply needed -> mark Read silently
+        # Autonomous handling: 1) No reply needed -> mark Read and notify transparently
         if triage == "no_reply" and ch.get("conv_id"):
             try:
                 http_mark_whatsapp_chat_read(int(ch["conv_id"]))
-                print(f"[Auto-Triage] Marked Read (no_reply): {ch.get('name')} ({ch.get('phone')})")
+                note_msg = (
+                    f"👁️ **تم تعليمها كمقروءة (لا تحتاج رد)**\n"
+                    f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
+                    f"• الملخص: {summary_txt}"
+                )
+                for target_uid in recipients:
+                    api.send_message(target_uid, note_msg)
                 continue
             except Exception:
                 pass
 
-        # Autonomous handling: 2) Routine Quick Reply -> auto-send & mark Read silently
+        # Autonomous handling: 2) Routine Quick Reply -> auto-send, mark Read, and notify transparently
         if triage == "auto_quick_reply" and sug_msgs and ch.get("conv_id"):
             auto_ok = True
             for i_m, m_txt in enumerate(sug_msgs):
@@ -1587,7 +1593,16 @@ def check_and_notify_new_inbox_messages(
                     auto_ok = False
                     break
             if auto_ok:
-                print(f"[Auto-Triage] Auto-replied ({len(sug_msgs)} msg) -> {ch.get('name')} ({ch.get('phone')})")
+                lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
+                sent_preview = "\n---\n".join(m[:220] for m in sug_msgs)
+                note_msg = (
+                    f"🤖 **تم الرد تلقائياً وتعليمها كمقروءة**\n"
+                    f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
+                    f"• الملخص: {summary_txt}\n"
+                    f"• الرد المرسل ({lbl_str}):\n{sent_preview[:600]}"
+                )
+                for target_uid in recipients:
+                    api.send_message(target_uid, note_msg)
                 continue
 
         # 3) Needs human intervention -> notify Hazem/Mustafa in Telegram with #seq & 3 buttons
