@@ -2061,12 +2061,13 @@ def check_and_notify_new_inbox_messages(
 
 
 def check_and_followup_order_links(api: TelegramAPI, cfg: dict[str, Any]) -> None:
-    """Every 10-min check: if an order link was sent >= 20 minutes ago (up to 3h) with NO order
-    confirmation and NO reply, automatically send official Quick Reply #51 ('قدرتوا تسووا الطلب ؟').
+    """Every 5-min check: if a customer with explicit order intent received the order link
+    >= 15 minutes ago (up to 3h) with NO order confirmation, automatically send QR #51 ('قدرتوا تسووا الطلب ؟').
+    Proactive price/offer links are excluded so we never bother browsers.
     """
     if not (cfg.get("enabled_auto_playwright_sync") and is_erp_connector_ready()):
         return
-    res = http_find_pending_order_link_followups(min_minutes=20.0, max_minutes=180.0)
+    res = http_find_pending_order_link_followups(min_minutes=15.0, max_minutes=180.0)
     if not res.get("ok"):
         return
     candidates = res.get("candidates") or []
@@ -2103,12 +2104,12 @@ def check_and_followup_order_links(api: TelegramAPI, cfg: dict[str, Any]) -> Non
                 "auto_reply",
                 cand.get("phone", ""),
                 cand.get("name", ""),
-                f"لم يصل تأكيد طلب بعد {int(cand.get('elapsed_min') or 20)} دقيقة من إرسال الرابط",
+                f"طلب رابط للطلب ولم يصل تأكيد بعد {int(cand.get('elapsed_min') or 15)} دقيقة",
                 followup_text,
-                "متابعة الرابط (QR #51 قدرتوا)",
+                "متابعة الرابط بعد 15 د (QR #51 قدرتوا)",
             )
             note = (
-                f"🔄 متابعة رابط طلب (بعد {int(cand.get('elapsed_min') or 20)} د) | "
+                f"🔄 متابعة رابط طلب (بعد {int(cand.get('elapsed_min') or 15)} د) | "
                 f"{cand.get('name')} ({cand.get('phone')})\n"
                 f"✅ أُرسل: {followup_text}"
             )
@@ -3156,7 +3157,7 @@ def run_bot_loop() -> None:
     api = TelegramAPI(token)
     owner_chat_id = str(cfg.get("chat_id") or "").strip()
     interval_sec = max(300, int(cfg.get("check_interval_minutes") or 30) * 60)
-    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 10) * 60)
+    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 5) * 60)
     last_check = 0.0
     last_inbox_check = 0.0
     inbox_seeded = False
