@@ -804,6 +804,7 @@ def http_pull_inbox_actionable_chats(
         recent_msgs: list[dict[str, Any]] = []
         latest_inbound_id: int | None = None
         latest_inbound_text = ""
+        latest_inbound_type = "text"
         latest_location_url = ""
         for m in msgs:
             loc_url = _extract_location_url(m)
@@ -812,12 +813,19 @@ def http_pull_inbox_actionable_chats(
             if str(m.get("direction") or "").lower() in ("in", "inbound", "incoming", "received"):
                 if isinstance(m.get("id"), int):
                     latest_inbound_id = m["id"]
+                m_type = str(m.get("type") or "text").strip().lower() or "text"
+                latest_inbound_type = m_type
                 b = str(m.get("body") or m.get("message") or "").strip()
                 if b:
                     latest_inbound_text = b
+                elif loc_url:
+                    latest_inbound_text = f"[Location] {loc_url}"
+                else:
+                    latest_inbound_text = f"[{m_type}]"
         for m in msgs[-12:]:
             d = str(m.get("direction") or "").lower()
             sender = "customer" if d in ("in", "inbound", "incoming", "received") else "laundry"
+            m_type = str(m.get("type") or "text").strip().lower() or "text"
             raw_b = str(m.get("body") or m.get("message") or "").strip()
             loc_url = _extract_location_url(m)
             if raw_b:
@@ -825,11 +833,12 @@ def http_pull_inbox_actionable_chats(
             elif loc_url:
                 body = f"[Location] {loc_url}"
             else:
-                body = f"[{m.get('type') or 'media'}]"
+                body = f"[{m_type}]"
             recent_msgs.append(
                 {
                     "id": m.get("id"),
                     "from": sender,
+                    "type": m_type,
                     "text": body[:500],
                     "at": str(m.get("sent_at") or m.get("created_at") or "")[:19],
                 }
@@ -854,6 +863,7 @@ def http_pull_inbox_actionable_chats(
                 "location_link": latest_location_url,
                 "last_message_at": str(conv.get("last_message_at") or ""),
                 "latest_inbound_id": latest_inbound_id,
+                "latest_inbound_type": latest_inbound_type,
                 "latest_inbound_text": latest_inbound_text[:300],
                 "recent_messages": recent_msgs,
                 "context_thread": context_thread,
