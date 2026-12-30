@@ -3256,7 +3256,7 @@ def run_bot_loop() -> None:
     api = TelegramAPI(token)
     owner_chat_id = str(cfg.get("chat_id") or "").strip()
     interval_sec = max(300, int(cfg.get("check_interval_minutes") or 30) * 60)
-    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 5) * 60)
+    inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 7) * 60)
     last_check = 0.0
     last_inbox_check = 0.0
     inbox_seeded = False
