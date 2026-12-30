@@ -59,7 +59,8 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def restore_from_private_dataset() -> None:
+def restore_core_files_fast() -> None:
+    """Fast-restore ONLY small DB/JSON/tar files (<5s) so Web + Telegram Bot start immediately!"""
     if not (HF_TOKEN and HF_DATA_REPO):
         print("[HF] HF_TOKEN / HF_DATA_REPO not set — skipping remote restore.")
         return
@@ -67,15 +68,14 @@ def restore_from_private_dataset() -> None:
         from huggingface_hub import snapshot_download
 
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        print(f"[HF] Fast-restoring core data (excluding raw wa_auth/ files) from {HF_DATA_REPO}...")
+        print(f"[HF] Fast-restoring core DB & config files from {HF_DATA_REPO}...")
         snapshot_download(
             repo_id=HF_DATA_REPO,
             repo_type="dataset",
             token=HF_TOKEN,
             local_dir=str(DATA_DIR),
-            ignore_patterns=[".git*", "*.md", "wa_auth", "wa_auth/**"],
+            allow_patterns=["*.db", "*.json", "wa_auth.tar.gz"],
         )
-        # If packed wa_auth.tar.gz exists, extract it in <1 second
         tar_p = DATA_DIR / "wa_auth.tar.gz"
         if tar_p.exists() and tar_p.is_file():
             try:
@@ -84,9 +84,29 @@ def restore_from_private_dataset() -> None:
                 print("[HF] Extracted wa_auth.tar.gz ✓")
             except Exception as exc:
                 print(f"[HF] wa_auth.tar.gz extract warning: {exc}")
-        print("[HF] Core restore complete.")
+        print("[HF] Fast core restore complete.")
     except Exception as exc:
-        print(f"[HF] Restore notice (may be first run): {exc}")
+        print(f"[HF] Core restore notice (may be first run): {exc}")
+
+
+def restore_uploads_background() -> None:
+    """Download case photos in the background AFTER Web & Telegram Bot are already live."""
+    if not (HF_TOKEN and HF_DATA_REPO):
+        return
+    try:
+        from huggingface_hub import snapshot_download
+
+        print(f"[HF] Background-restoring uploads/* from {HF_DATA_REPO}...")
+        snapshot_download(
+            repo_id=HF_DATA_REPO,
+            repo_type="dataset",
+            token=HF_TOKEN,
+            local_dir=str(DATA_DIR),
+            allow_patterns=["uploads/*"],
+        )
+        print("[HF] Background uploads restore complete ✓")
+    except Exception as exc:
+        print(f"[HF] Background uploads restore warning: {exc}")
 
 
 def hydrate_config_from_env() -> None:
@@ -218,9 +238,10 @@ def _backup_worker() -> None:
 
 def main() -> None:
     ensure_dirs()
-    restore_from_private_dataset()
+    restore_core_files_fast()
     hydrate_config_from_env()
     init_db()
+    threading.Thread(target=restore_uploads_background, daemon=True).start()
 
     if DEFAULT_STORAGE_STATE.exists():
         if is_playwright_installed():
