@@ -873,6 +873,176 @@ def http_pull_inbox_actionable_chats(
     return {"connected": True, "filter_mode": mode, "count": len(chats_out), "chats": chats_out}
 
 
+def http_find_pending_order_link_followups(
+    min_minutes: float = 20.0,
+    max_minutes: float = 180.0,
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Find recent conversations where the order link was sent 20..180 minutes ago
+    with NO order confirmation and NO follow-up ('قدرتوا تسووا الطلب ؟') yet.
+    """
+    sess, orig_state = _build_session(state_path)
+    if not sess:
+        return {"ok": False, "error": "No erp_storage_state.json", "candidates": []}
+    wa_ok, _ = _ensure_wa_http(sess)
+    if not wa_ok:
+        return {"ok": False, "error": "WhatsApp session expired.", "candidates": []}
+
+    try:
+        r_inb = sess.get(f"{WA_BASE}/inbox", timeout=25)
+        dp = _extract_inertia_page(r_inb.text)
+        if not dp:
+            return {"ok": False, "error": "Could not parse Inbox page.", "candidates": []}
+        version = str(dp.get("version") or "")
+        convs: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for c in ((dp.get("props") or {}).get("convs") or {}).get("data") or []:
+            if c.get("id") not in seen:
+                seen.add(c["id"])
+                convs.append(c)
+        if version:
+            j2 = _fetch_inertia_json(sess, "/inbox", version, "convs", params={"page": 2})
+            for c in ((j2 or {}).get("props") or {}).get("convs", {}).get("data") or []:
+                if c.get("id") not in seen:
+                    seen.add(c["id"])
+                    convs.append(c)
+
+        now_utc = datetime.now(timezone.utc)
+        bh_tz = timezone(timedelta(hours=3))
+        now_bh = now_utc.astimezone(bh_tz)
+
+        check_ids: list[int] = []
+        orig_unread_map: dict[int, int] = {}
+        for c in convs:
+            cid = c.get("id")
+            if not cid:
+                continue
+            cname = str(c.get("name") or "")
+            if re.search(r"1991\s*laundry", cname, re.IGNORECASE):
+                continue
+            unread = int(c.get("unread_count") or 0)
+            orig_unread_map[cid] = unread
+            if unread > 0:
+                # Active unread customer reply exists — normal inbox triage handles it first
+                continue
+            last_at = str(c.get("last_message_at") or "").strip()
+            if last_at:
+                try:
+                    dt_bh = datetime.fromisoformat(last_at.replace("Z", "+00:00"))
+                    if dt_bh.tzinfo is None:
+                        dt_bh = dt_bh.replace(tzinfo=bh_tz)
+                    age_m = (now_bh - dt_bh).total_seconds() / 60.0
+                    if age_m < (min_minutes - 3) or age_m > (max_minutes + 30):
+                        continue
+                except ValueError:
+                    pass
+            check_ids.append(cid)
+            if len(check_ids) >= 20:
+                break
+
+        def _load_c(cid: int) -> dict[str, Any] | None:
+            j = _fetch_inertia_json(sess, f"/inbox/{cid}", version, "activeConv")
+            if orig_unread_map.get(cid, 0) > 0:
+                _restore_unread_if_needed(sess, cid, orig_unread_map[cid])
+            return ((j or {}).get("props") or {}).get("activeConv")
+
+        loaded: list[dict[str, Any]] = []
+        if check_ids and version:
+            with ThreadPoolExecutor(max_workers=5) as ex:
+                for res in ex.map(_load_c, check_ids):
+                    if isinstance(res, dict):
+                        loaded.append(res)
+
+        _persist_session_cookies(sess, orig_state, state_path)
+
+        candidates: list[dict[str, Any]] = []
+        for conv in loaded:
+            if int(conv.get("unread_count") or 0) > 0:
+                continue
+            msgs = conv.get("messages") or []
+            link_idx = -1
+            link_msg: dict[str, Any] | None = None
+            for idx, m in enumerate(msgs):
+                d = str(m.get("direction") or "").lower()
+                b = str(m.get("body") or m.get("message") or "")
+                if d in ("out", "outbound", "outgoing", "sent") and "deliverymanagement.dilmun-erp.com/new-order" in b.lower():
+                    link_idx = idx
+                    link_msg = m
+            if link_idx < 0 or not link_msg:
+                continue
+
+            ts_raw = str(link_msg.get("created_at") or "").strip()
+            if not ts_raw:
+                continue
+            try:
+                link_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                if link_dt.tzinfo is None:
+                    link_dt = link_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+
+            elapsed_min = (now_utc - link_dt).total_seconds() / 60.0
+            if elapsed_min < min_minutes or elapsed_min > max_minutes:
+                continue
+
+            # Inspect messages after the order link
+            skip = False
+            for am in msgs[link_idx + 1:]:
+                ab = str(am.get("body") or am.get("message") or "").strip()
+                abl = ab.lower()
+                ad = str(am.get("direction") or "").lower()
+                if any(
+                    kw in abl
+                    for kw in (
+                        "your pickup booking",
+                        "order number",
+                        "ord-",
+                        "placed successfully",
+                        "رقم فاتورتك",
+                        "invoice number",
+                        "قدرتوا",
+                        "زودونا",
+                        "please provide us",
+                        "تم ✔️",
+                        "done ✔️",
+                        "house:",
+                        "location link:",
+                    )
+                ):
+                    skip = True
+                    break
+                # If a human/bot sent a custom outbound reply after the link (not auto-menu), skip
+                if ad in ("out", "outbound", "outgoing", "sent") and ab:
+                    if not any(
+                        auto_kw in ab
+                        for auto_kw in ("مرحباً بك في مغسلة 1991", "كيف يمكننا خدمتك اليوم", "How can we assist you today")
+                    ):
+                        skip = True
+                        break
+                # If customer replied with substantive text after the link, skip
+                if ad in ("in", "inbound", "incoming", "received") and ab:
+                    skip = True
+                    break
+            if skip:
+                continue
+
+            full_ph = str(conv.get("phone") or "").strip()
+            candidates.append(
+                {
+                    "conv_id": conv.get("id"),
+                    "name": str(conv.get("name") or "عميل").strip(),
+                    "phone": normalize_bh_phone(full_ph) or full_ph,
+                    "full_phone": full_ph,
+                    "link_msg_id": link_msg.get("id"),
+                    "elapsed_min": round(elapsed_min, 1),
+                }
+            )
+
+        return {"ok": True, "candidates": candidates}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "candidates": []}
+
+
 def http_mark_whatsapp_chat_read(
     conv_id: int,
     state_path: Path | None = None,
