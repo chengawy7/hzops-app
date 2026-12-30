@@ -800,26 +800,36 @@ def transcribe_audio_with_gemini(
         "offers, shoes, pending, status, daily report, BHD أو أرقام وتليفونات، اكتبها واضحة بالأرقام الإنجليزية (0-9). "
         "رجّع النص المفرّغ بس من غير أي شرح إضافي."
     )
-    resp = requests.post(
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-        headers={
-            "x-goog-api-key": api_key,
-            "Content-Type": "application/json",
-            "Api-Revision": "2026-05-20",
-        },
-        json={
-            "model": "gemini-3.5-flash-lite",
-            "input": [
-                {"type": "text", "text": prompt},
-                {"type": "audio", "data": b64_audio, "mime_type": mime_type},
-            ],
-        },
-        timeout=60,
-    )
-    data = resp.json()
-    if resp.status_code >= 400 or data.get("error"):
-        err_msg = (data.get("error") or {}).get("message") or f"HTTP {resp.status_code}"
-        raise RuntimeError(f"Gemini transcription failed: {err_msg}")
+    clean_mime = str(mime_type or "audio/ogg").split(";")[0].strip() or "audio/ogg"
+    last_err = ""
+    data: dict[str, Any] = {}
+    for mdl in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+        resp = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+                "Api-Revision": "2026-05-20",
+            },
+            json={
+                "model": mdl,
+                "input": [
+                    {"type": "text", "text": prompt},
+                    {"type": "audio", "data": b64_audio, "mime_type": clean_mime},
+                ],
+            },
+            timeout=60,
+        )
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        if resp.status_code < 400 and not data.get("error"):
+            last_err = ""
+            break
+        last_err = (data.get("error") or {}).get("message") or f"HTTP {resp.status_code}"
+    if last_err:
+        raise RuntimeError(f"Gemini transcription failed: {last_err}")
 
     texts: list[str] = []
     for step in data.get("steps") or []:
@@ -1643,7 +1653,7 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = []
             sug_labels = []
 
-        # Autonomous handling: 1) No reply needed -> mark Read and notify transparently
+        # 1) No reply needed (e.g. reaction / thank you) -> mark Read only (never sends a message) & brief 1-line notice
         if triage == "no_reply" and ch.get("conv_id"):
             try:
                 http_mark_whatsapp_chat_read(int(ch["conv_id"]))
@@ -1655,67 +1665,32 @@ def check_and_notify_new_inbox_messages(
                     "",
                     summary_txt,
                 )
-                note_msg = (
-                    f"👁️ **تم تعليمها كمقروءة (لا تحتاج رد)**\n"
-                    f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
-                    f"• الملخص: {summary_txt}"
-                )
+                short_sum = str(summary_txt or "").replace("\n", " ").strip()[:90]
+                note_msg = f"👁️ مقروءة (بدون رد): {ch.get('name')} ({ch.get('phone')}) — {short_sum}"
                 for target_uid in recipients:
                     api.send_message(target_uid, note_msg)
                 continue
             except Exception:
                 pass
 
-        # Autonomous handling: 2) Routine Quick Reply -> auto-send, mark Read, and notify transparently
-        if triage == "auto_quick_reply" and sug_msgs and ch.get("conv_id"):
-            auto_ok = True
-            for i_m, m_txt in enumerate(sug_msgs):
-                if i_m > 0:
-                    time.sleep(0.8)
-                r_auto = send_whatsapp_inbox_reply(
-                    conv_id=ch.get("conv_id"),
-                    phone=ch.get("phone", ""),
-                    message_text=m_txt,
-                    headless=True,
-                )
-                if not r_auto.get("ok"):
-                    auto_ok = False
-                    break
-            if auto_ok:
-                lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
-                sent_preview = "\n---\n".join(m[:220] for m in sug_msgs)
-                _record_auto_action(
-                    "auto_reply",
-                    ch.get("phone", ""),
-                    ch.get("name", ""),
-                    str(ch.get("latest_inbound_text") or ""),
-                    sent_preview,
-                    lbl_str,
-                )
-                note_msg = (
-                    f"🤖 **تم الرد تلقائياً وتعليمها كمقروءة**\n"
-                    f"• العميل: **{ch.get('name')}** ({ch.get('phone')})\n"
-                    f"• الملخص: {summary_txt}\n"
-                    f"• الرد المرسل ({lbl_str}):\n{sent_preview[:600]}"
-                )
-                for target_uid in recipients:
-                    api.send_message(target_uid, note_msg)
-                continue
-
-        # 3) Needs human intervention -> notify Hazem/Mustafa in Telegram with #seq & 3 buttons
+        # 2) ALL outgoing replies (even routine Quick Replies!) ALWAYS require explicit approval first
         seq_num = _assign_daily_seq_number(ch, summary_txt)
-        alert_lines = [
-            f"📩 رسالة تحتاج تدخّلك **#{seq_num}** من **{ch['name']}** ({ch['phone']}) — Chat #{ch['conv_id']} [{ch['mode']}]",
-            f"\n🧠 الملخص:\n{summary_txt}",
-        ]
-        reply_markup = None
         latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
-        learn_ctx = f"{summary_txt} | رسالة العميل: {latest_in_snip}" if latest_in_snip else summary_txt
+        short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
+        learn_ctx = f"{short_ctx} | {latest_in_snip}" if latest_in_snip else short_ctx
+        tag_icon = "⚡" if triage == "auto_quick_reply" else "📩"
+
+        alert_lines = [
+            f"{tag_icon} #{seq_num} | {ch['name']} ({ch['phone']})",
+            f"💬 العميل: {latest_in_snip or short_ctx}",
+        ]
+        if short_ctx and short_ctx != latest_in_snip:
+            alert_lines.append(f"📌 السياق: {short_ctx}")
+
+        reply_markup = None
         if sug_msgs:
-            lbl_str = "  +  ".join(sug_labels) if sug_labels else "رد مقترح"
-            combined_preview = "\n\n---\n\n".join(sug_msgs)
-            alert_lines.append(f"\n💡 الرد المقترح ({lbl_str}):\n{combined_preview[:1200]}")
-            alert_lines.append(f"\n*(اضغط موافق للإرسال أو رد مخصص لتعليم البوت، أو قولّي: \"رد على {seq_num} ...\")*")
+            combined_preview = "\n---\n".join(sug_msgs)
+            alert_lines.append(f"💡 الرد المقترح:\n{combined_preview[:500]}")
             draft = _save_wa_draft(
                 recipients[0],
                 ch.get("conv_id"),
@@ -1725,16 +1700,12 @@ def check_and_notify_new_inbox_messages(
                 messages=sug_msgs,
                 context_summary=learn_ctx,
             )
-            btn_lbl = (
-                f"✅ موافق — ابعت ({len(sug_msgs)} رسائل)"
-                if len(sug_msgs) > 1
-                else "✅ موافق — ابعت الرد المقترح"
-            )
+            btn_lbl = f"✅ ابعت ({len(sug_msgs)} رسائل)" if len(sug_msgs) > 1 else "✅ ابعت"
             reply_markup = {
                 "inline_keyboard": [
                     [
                         {"text": btn_lbl, "callback_data": f"send_wa_{draft['draft_id']}"},
-                        {"text": "❌ إلغاء", "callback_data": f"cancel_wa_{draft['draft_id']}"},
+                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
                     ],
                     [
                         {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
@@ -1742,7 +1713,6 @@ def check_and_notify_new_inbox_messages(
                 ]
             }
         else:
-            alert_lines.append("\nاضغط (✍️ رد مخصص) أو ابعتلي ردك كتابة/فويس وهصيغهولك وأتعلّم منه.")
             draft = _save_wa_draft(
                 recipients[0],
                 ch.get("conv_id"),
@@ -2713,7 +2683,8 @@ def run_bot_loop() -> None:
     pending_requests: set[str] = set()
 
     print(
-        f"1991 Laundry Telegram Bot running (tasks: {interval_sec // 60} min, inbox watch: {inbox_interval_sec // 60} min)..."
+        f"1991 Laundry Telegram Bot running (tasks: {interval_sec // 60} min, inbox watch: {inbox_interval_sec // 60} min, team_group={cfg.get('team_group_chat_id')})...",
+        flush=True,
     )
     while True:
         try:
@@ -2744,6 +2715,10 @@ def run_bot_loop() -> None:
 
             # Long-poll Telegram updates
             updates_resp = api.call("getUpdates", {"offset": offset, "timeout": 20}, timeout=30)
+            if not updates_resp.get("ok"):
+                print(f"[TG-ERR] getUpdates failed: {updates_resp}", flush=True)
+                time.sleep(3)
+                continue
             for upd in updates_resp.get("result") or []:
                 offset = upd["update_id"] + 1
                 if "callback_query" in upd:
@@ -2753,7 +2728,8 @@ def run_bot_loop() -> None:
                     team_grp = str(cfg.get("team_group_chat_id") or "").strip()
                     allowed_ids = get_allowed_chat_ids(cfg)
                     if from_chat in allowed_ids or (
-                        from_user in allowed_ids and ((team_grp and from_chat == team_grp) or from_chat in allowed_ids)
+                        (from_user in allowed_ids or from_user == "1087968824")
+                        and ((team_grp and from_chat == team_grp) or from_chat in allowed_ids)
                     ):
                         handle_callback(api, cfg, cq)
                         if cq.get("data", "").startswith(("allow_user_", "deny_user_")):
@@ -2790,8 +2766,20 @@ def run_bot_loop() -> None:
                         continue
                     allowed_ids = get_allowed_chat_ids(cfg)
                     is_allowed_group = (team_grp and chat_id == team_grp) or (chat_id in allowed_ids)
-                    if not (is_allowed_group and from_user_id in allowed_ids):
+                    is_allowed_sender = (from_user_id in allowed_ids) or (
+                        from_user_id == "1087968824" and is_allowed_group
+                    )
+                    if not is_allowed_sender:
                         continue
+                    # Auto-bind team group if an authorized owner speaks in a group and team_grp wasn't set
+                    if not team_grp and from_user_id == owner_chat_id:
+                        cfg["team_group_chat_id"] = chat_id
+                        save_config(cfg)
+                        team_grp = chat_id
+                    print(
+                        f"[TG-GRP] chat={chat_id} from={from_user_id} voice={bool(message.get('voice') or message.get('audio') or message.get('video_note'))} text={text[:40]!r}",
+                        flush=True,
+                    )
 
                 # Lock to the very first user who sends /start (private chat only)
                 if not owner_chat_id:
@@ -2901,30 +2889,34 @@ def run_bot_loop() -> None:
                     except Exception:
                         photo_rel = ""
 
-                # Voice note / Audio file support (Egyptian Arabic + English via Gemini)
-                voice_obj = message.get("voice") or message.get("audio")
-                if voice_obj and not text:
+                # Voice note / Audio / Video-note support (Arabic + English via Gemini)
+                voice_obj = message.get("voice") or message.get("audio") or message.get("video_note")
+                if voice_obj:
                     gemini_key = get_gemini_api_key(load_config())
                     if not gemini_key:
                         api.send_message(
                             chat_id,
-                            "عشان أسمع الفويس وأفهمه بالمصري والإنجليزي محتاج تضيف Gemini API Key مرة واحدة.\n"
-                            "اعمل دبل-كليك على setup_voice_key.bat في فولدر المشروع وحط المفتاح هناك (من غير ما تبعته في الشات).",
+                            "عشان أسمع الفويس محتاج Gemini API Key في الإعدادات.",
                         )
                         continue
                     try:
                         api.send_message(chat_id, "🎤 جاري سماع الفويس...")
                         audio_bytes, tg_path = api.download_file_bytes(voice_obj["file_id"])
                         mime = voice_obj.get("mime_type") or (
-                            "audio/ogg" if tg_path.lower().endswith((".oga", ".ogg")) else "audio/mp3"
+                            "audio/ogg"
+                            if tg_path.lower().endswith((".oga", ".ogg"))
+                            else ("video/mp4" if tg_path.lower().endswith(".mp4") else "audio/mp3")
                         )
-                        text = transcribe_audio_with_gemini(audio_bytes, mime, gemini_key)
-                        if not text:
-                            api.send_message(chat_id, "ما قدرتش أسمع الكلام بوضوح، ممكن تعيد الفويس أو تكتبه؟")
+                        print(f"[TG-VOICE] chat={chat_id} bytes={len(audio_bytes)} mime={mime} path={tg_path}", flush=True)
+                        transcript = transcribe_audio_with_gemini(audio_bytes, mime, gemini_key)
+                        if not transcript:
+                            api.send_message(chat_id, "ما قدرت أسمع الكلام بوضوح، ممكن تعيده أو تكتبه؟")
                             continue
-                        api.send_message(chat_id, f"🎤 سمعت منك:\n{text}")
+                        text = f"{text}\n{transcript}".strip() if text else transcript
+                        api.send_message(chat_id, f"🎤 {transcript}")
                     except Exception as exc:
-                        api.send_message(chat_id, f"حصلت مشكلة في تفريغ الفويس: {exc}")
+                        print(f"[TG-VOICE-ERR] {exc}", flush=True)
+                        api.send_message(chat_id, f"⚠️ مشكلة في تفريغ الفويس: {exc}")
                         continue
 
                 # Pass natural text and voice transcripts directly to the AI Agent
