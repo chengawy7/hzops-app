@@ -625,6 +625,95 @@ def _detect_order_link_trouble_reply(
     return fallback_form, "زودنا"
 
 
+def _summarize_turn_for_mini_history(sender: str, raw_text: str) -> str | None:
+    """Compress a single message into a 1-line scannable history bullet, dropping noisy bot menus."""
+    t = str(raw_text or "").strip()
+    if not t:
+        return None
+    tl = t.lower()
+    if tl == "[interactive]":
+        return None
+    if sender != "customer" and any(
+        noise in t
+        for noise in (
+            "مرحباً بك في مغسلة 1991",
+            "كيف يمكننا خدمتك اليوم",
+            "How can we assist you today",
+            "The agent is not available right now",
+            "اختر نوع الخدمة لمعرفة الأسعار",
+            "Please choose the service type",
+        )
+    ):
+        return None
+
+    if "deliverymanagement.dilmun-erp.com/new-order" in tl:
+        return "[أرسلنا رابط الطلب 🔗]"
+    if "زودونا ب" in t or "please provide us with the following information" in tl:
+        if sender == "customer" and any(k in tl for k in ("house", "block", "road", "area")):
+            return "[عبّى استمارة العنوان والطلب 📝]"
+        return "[أرسلنا استمارة الطلب اليدوي 📝]"
+    if sender == "customer" and "name:" in tl and any(k in tl for k in ("house", "block", "road", "area")):
+        return "[عبّى استمارة العنوان والطلب 📝]"
+    if "your pickup booking" in tl or "ord-" in tl:
+        return "[تأكيد حجز طلب ✅]"
+    if "رقم فاتورتك" in t or "invoice number:" in tl:
+        m_inv = re.search(r"(?:رقم فاتورتك|Invoice Number)\s*[:：]\s*([A-Za-z0-9\-]+)", t, re.I)
+        inv_tag = f" {m_inv.group(1)}" if m_inv else ""
+        return f"[أرسلنا الفاتورة{inv_tag} 🧾]"
+    if "تم تجهيز طلب الغسيل" in t or "now ready for collection" in tl:
+        return "[إشعار الطلب جاهز للاستلام 🧺]"
+    if "forms.gle" in tl or "طابت أوقاتك عميلنا العزيز" in t:
+        return "[رسالة التقييم ⭐]"
+    if any(k in t for k in ("الخدمه العاديه", "الخدمة الاقتصادية", "Shoe Cleaning Services", "Normal service / within")):
+        return "[أرسلنا قائمة الأسعار 💰]"
+    if "عروضنا 🎁" in t:
+        return "[أرسلنا العروض 🎁]"
+    if "طالت الغيبة" in t or "وينك؟ طالت الغيبة" in t:
+        return "[حملة تسويقية 📣]"
+
+    one_line = re.sub(r"\s+", " ", t).strip()
+    return one_line[:95] + ("…" if len(one_line) > 95 else "")
+
+
+def _build_mini_history_and_new(ch: dict[str, Any], max_history: int = 4) -> tuple[str, str]:
+    """Return (mini_prior_history_block, new_customer_message_line) for fast visual scanning."""
+    raw_msgs = ch.get("recent_messages") or []
+    cleaned: list[tuple[str, str]] = []
+    for rm in raw_msgs:
+        who = "customer" if rm.get("from") == "customer" else "laundry"
+        line = _summarize_turn_for_mini_history(who, str(rm.get("text") or ""))
+        if not line:
+            continue
+        # Deduplicate consecutive identical template badges
+        if cleaned and cleaned[-1] == (who, line):
+            continue
+        cleaned.append((who, line))
+
+    if not cleaned:
+        fallback_new = str(ch.get("latest_inbound_text") or "—").replace("\n", " ").strip()[:130]
+        return "", fallback_new
+
+    # Collect trailing consecutive customer messages as "الجديد"
+    new_parts: list[str] = []
+    idx = len(cleaned) - 1
+    while idx >= 0 and cleaned[idx][0] == "customer" and len(new_parts) < 3:
+        new_parts.append(cleaned[idx][1])
+        idx -= 1
+    new_parts.reverse()
+    if not new_parts:
+        new_parts = [cleaned[-1][1]]
+        prior = cleaned[:-1]
+    else:
+        prior = cleaned[: idx + 1]
+
+    prior_slice = prior[-max_history:]
+    hist_lines = [
+        f"  • {'عميل' if w == 'customer' else '1991'}: {txt}"
+        for w, txt in prior_slice
+    ]
+    return "\n".join(hist_lines), " | ".join(new_parts)
+
+
 def _format_chat_context(ch: dict[str, Any], max_msgs: int = 10) -> str:
     msgs = (ch.get("recent_messages") or [])[-max_msgs:]
     if msgs:
@@ -690,13 +779,13 @@ def _suggest_reply_for_chat(
         "- `auto_quick_reply`: استفسار روتيني بسيط وآمن 100% يخلص بالـ Quick Replies الرسمية (أسعار، أوقات عمل، مواقع الفروع، رسوم التوصيل، رابط الطلب، ترحيب عام لطلب موظف بلا نص، أو 'عليكم بالعافية الله يغنيكم' بعد الدفع). ممنوع تماماً استخدامه لو في شكوى أو تلف أو بقع أو استفسار جاهزية بدون فاتورة واضحة أو تغيير موعد/موقع أو فويس/صورة.\n"
         "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق وما يريده العميل", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
+        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
         m = re.search(r"\{.*\}", raw_out, re.DOTALL)
         if not m:
-            return {"triage": "needs_human", "summary": raw_out.strip() or ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": "needs_human", "summary": raw_out.strip() or ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none"}
         parsed = json.loads(m.group(0))
         triage = str(parsed.get("triage") or "needs_human").strip().lower()
         if triage not in ("no_reply", "auto_quick_reply", "needs_human"):
@@ -710,12 +799,14 @@ def _suggest_reply_for_chat(
         ):
             triage = "needs_human"
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
+        action_txt = str(parsed.get("action") or "").strip()
         use_learned = bool(parsed.get("use_learned"))
         custom = str(parsed.get("custom_bahraini") or "").strip()
         if use_learned and custom:
             return {
                 "triage": triage,
                 "summary": summary,
+                "action": action_txt,
                 "messages": [custom],
                 "qr_labels": ["🧠 رد متعلّم من حازم/مصطفى"],
                 "source": "learned",
@@ -733,12 +824,12 @@ def _suggest_reply_for_chat(
                     lbl = f"\\{qobj['shortcut']} ({qobj.get('title') or qid})"
                 chosen_labels.append(lbl)
         if chosen_msgs:
-            return {"triage": triage, "summary": summary, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
         if custom:
-            return {"triage": triage, "summary": summary, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
-        return {"triage": triage, "summary": summary, "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
+        return {"triage": triage, "summary": summary, "action": action_txt, "messages": [], "qr_labels": [], "source": "none"}
     except Exception:
-        return {"triage": "needs_human", "summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
+        return {"triage": "needs_human", "summary": ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none"}
 
 
 def _get_today_seq_state() -> dict[str, Any]:
@@ -1721,7 +1812,11 @@ def run_ai_agent(
         "1) **ممنوع تماماً إرسال أي رسالة واتساب لعميل بدون موافقة حازم/مصطفى** — دائماً اعرض المسودة المختصرة عبر `draft_whatsapp_reply` أو `draft_quick_reply` لتظهر أزرار الموافقة (`✅ ابعت` / `✍️ رد مخصص` / `❌ تجاهل`).\n"
         "2) ممنوع تضيف Case في Damage & Loss إلا لو حازم فعلاً يبلغ عن شكوى تلف أو فقدان.\n"
         "3) **المهام الداخلية (نفّذها مباشرة وباختصار):** قراءة وتلخيص المحادثات، معرفة السواق وموعد الطلب (`lookup_delivery_driver`)، قراءة جروبات واتساب (`read_whatsapp_group_messages`)، إضافة/تحديث سجل ورشة مودا مول (`add_workshop_repair` / `update_workshop_repair`)، وتحديث حالة أو تكلفة Case في `Damage & Loss` (`update_damage_case`).\n"
-        "4) **السياق الكامل للرسائل:** راجع كل الرسائل السابقة في `recent_messages` قبل صياغة أي رد، ولو العميل أرسل بيانات الاستلام (Pickup Card) جهّز رسالة دليفري نظيفة للنسخ فيها `Location link` مدموجاً.\n"
+        "4) **السياق الكامل للرسائل وتنسيق العرض الإجباري:** راجع كل الرسائل السابقة في `recent_messages` قبل صياغة أي رد، وعند عرض أي شات لحازم التزم دائماً بـ 3 نقاط مرتبة ومختصرة:\n"
+        "   - `📜 قبلها:` (هيستوري مختصر لآخر ما دار في الشات مثل: أرسلنا الرابط / قال الرابط ما يشتغل / أرسلنا الفاتورة)\n"
+        "   - `💬 الجديد:` (الرسالة الجديدة من العميل)\n"
+        "   - `🎯 الأكشن:` (الإجراء المطلوب أو الرد المقترح)\n"
+        "   ولو العميل أرسل بيانات الاستلام (Pickup Card) جهّز رسالة دليفري نظيفة للنسخ فيها `Location link` مدموجاً.\n"
         "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
         f"{CS_PLAYBOOK_SUMMARY}\n"
         + (f"\n{learned_blob}\n" if learned_blob else "")
@@ -1923,12 +2018,14 @@ def check_and_notify_new_inbox_messages(
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
             summary_txt = sug["summary"]
+            action_txt = sug.get("action") or ""
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
             sug_source = sug.get("source") or "none"
         else:
             triage = "needs_human"
             summary_txt = _format_chat_context(ch, max_msgs=8)
+            action_txt = ""
             sug_msgs = []
             sug_labels = []
             sug_source = "none"
@@ -1989,18 +2086,19 @@ def check_and_notify_new_inbox_messages(
                     api.send_message(target_uid, note_msg)
                 continue
 
-        # 3) Custom / non-Quick-Reply / complaints / special requests -> ALWAYS ask Hazem first (concise card)
+        # 3) Custom / non-Quick-Reply / complaints / special requests -> ALWAYS ask Hazem first (Mini History + New + Action)
         seq_num = _assign_daily_seq_number(ch, summary_txt)
-        latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
+        hist_block, new_line = _build_mini_history_and_new(ch, max_history=4)
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
-        learn_ctx = f"{short_ctx} | {latest_in_snip}" if latest_in_snip else short_ctx
+        act_line = str(action_txt or short_ctx).replace("\n", " ").strip()[:140]
+        learn_ctx = f"{short_ctx} | {new_line}" if new_line else short_ctx
 
-        alert_lines = [
-            f"📩 #{seq_num} | {ch['name']} ({ch['phone']})",
-            f"💬 العميل: {latest_in_snip or short_ctx}",
-        ]
-        if short_ctx and short_ctx != latest_in_snip:
-            alert_lines.append(f"📌 السياق: {short_ctx}")
+        alert_lines = [f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"]
+        if hist_block:
+            alert_lines.append(f"📜 قبلها:\n{hist_block}")
+        alert_lines.append(f"💬 الجديد: {new_line}")
+        if act_line:
+            alert_lines.append(f"🎯 الأكشن: {act_line}")
 
         reply_markup = None
         if sug_msgs:
@@ -2294,15 +2392,16 @@ def summarize_unread_inbox(
                     mirror_to_team(api, cfg, chat_id, sender_label, done_q)
                 continue
         seq_num = _assign_daily_seq_number(ch, summary_txt)
-        latest_in_snip = str(ch.get("latest_inbound_text") or "").replace("\n", " ").strip()[:140]
+        hist_block, new_line = _build_mini_history_and_new(ch, max_history=4)
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
-        learn_ctx = f"{short_ctx} | {latest_in_snip}" if latest_in_snip else short_ctx
-        lines_card = [
-            f"📩 #{seq_num} | {ch['name']} ({ch['phone']})",
-            f"💬 العميل: {latest_in_snip or short_ctx}",
-        ]
-        if short_ctx and short_ctx != latest_in_snip:
-            lines_card.append(f"📌 السياق: {short_ctx}")
+        act_line = str((sug.get("action") if api_key else "") or short_ctx).replace("\n", " ").strip()[:140]
+        learn_ctx = f"{short_ctx} | {new_line}" if new_line else short_ctx
+        lines_card = [f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"]
+        if hist_block:
+            lines_card.append(f"📜 قبلها:\n{hist_block}")
+        lines_card.append(f"💬 الجديد: {new_line}")
+        if act_line:
+            lines_card.append(f"🎯 الأكشن: {act_line}")
         if sug_msgs:
             combined_preview = "\n---\n".join(sug_msgs)
             lines_card.append(f"💡 الرد المقترح:\n{combined_preview[:500]}")
