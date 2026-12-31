@@ -1812,7 +1812,25 @@ def _execute_agent_tool(
     if tool in ("check_unread_inbox", "get_inbox_messages"):
         filt = str(args.get("filter") or "needs_reply").strip()
         sq = str(args.get("search") or "").strip()
-        return pull_inbox_actionable_chats(limit=8, filter_mode=filt, search_query=sq, headless=True)
+        pulled = pull_inbox_actionable_chats(limit=8, filter_mode=filt, search_query=sq, headless=True)
+        gem_key = get_gemini_api_key(load_config())
+        for ch_it in (pulled.get("chats") or []):
+            ch_it["seq_code"] = f"#{_assign_daily_seq_number(ch_it, str(ch_it.get('latest_inbound_text') or '')[:120])}"
+            if ch_it.get("conv_id"):
+                ch_it["erp_link"] = f"https://whatsapp.dilmun-erp.com/inbox/{ch_it['conv_id']}"
+            inv_u = str(ch_it.get("latest_invoice_url") or "").strip()
+            if inv_u:
+                ch_it["invoice_metadata"] = fetch_invoice_metadata(inv_u)
+            dcard = _extract_delivery_card_if_present(ch_it)
+            if dcard:
+                ch_it["delivery_card"] = dcard
+            m_url = str(ch_it.get("latest_inbound_media_url") or "").strip()
+            m_tp = str(ch_it.get("latest_inbound_type") or "").lower()
+            if gem_key and m_url and m_tp in ("audio", "voice", "video"):
+                ch_it["media_summary"] = analyze_customer_media_with_gemini(
+                    m_url, m_tp, gem_key, mime_type=str(ch_it.get("latest_inbound_media_mime") or "")
+                )
+        return pulled
 
     if tool == "draft_whatsapp_reply":
         dnum = args.get("daily_num")
@@ -2116,11 +2134,12 @@ def run_ai_agent(
         "1) **ممنوع تماماً إرسال أي رسالة واتساب لعميل بدون موافقة حازم/مصطفى** — دائماً اعرض المسودة المختصرة عبر `draft_whatsapp_reply` أو `draft_quick_reply` لتظهر أزرار الموافقة (`✅ ابعت` / `✍️ رد مخصص` / `❌ تجاهل`).\n"
         "2) ممنوع تضيف Case في Damage & Loss إلا لو حازم فعلاً يبلغ عن شكوى تلف أو فقدان.\n"
         "3) **المهام الداخلية (نفّذها مباشرة وباختصار):** قراءة وتلخيص المحادثات، معرفة السواق وموعد الطلب (`lookup_delivery_driver`)، قراءة جروبات واتساب (`read_whatsapp_group_messages`)، إضافة/تحديث سجل ورشة مودا مول (`add_workshop_repair` / `update_workshop_repair`)، وتحديث حالة أو تكلفة Case في `Damage & Loss` (`update_damage_case`).\n"
-        "4) **السياق الكامل للرسائل وتنسيق العرض الإجباري:** راجع كل الرسائل السابقة في `recent_messages` قبل صياغة أي رد، وعند عرض أي شات لحازم التزم دائماً بـ 3 نقاط مرتبة ومختصرة:\n"
+        "4) **السياق الكامل للرسائل وتنسيق العرض الإجباري:** راجع كل الرسائل السابقة في `recent_messages` و`invoice_metadata` و`media_summary` قبل صياغة أي رد، وعند عرض أي شات لحازم اكتب دائماً الكود المرجعي (`#1`, `#2`...) والرابط المباشر (`https://whatsapp.dilmun-erp.com/inbox/{conv_id}`) والتزم بـ 3 نقاط مرتبة ومختصرة:\n"
         "   - `📜 قبلها:` (هيستوري مختصر لآخر ما دار في الشات مثل: أرسلنا الرابط / قال الرابط ما يشتغل / أرسلنا الفاتورة)\n"
-        "   - `💬 الجديد:` (الرسالة الجديدة من العميل)\n"
+        "   - `💬 الجديد:` (الرسالة الجديدة من العميل + ملخص الفويس `🎤` أو الفيديو `🎥` إن وُجد)\n"
         "   - `🎯 الأكشن:` (الإجراء المطلوب أو الرد المقترح)\n"
-        "   ولو العميل أرسل بيانات الاستلام (Pickup Card) جهّز رسالة دليفري نظيفة للنسخ فيها `Location link` مدموجاً.\n"
+        "   - **بطاقة التوصيل (Delivery Card)**: لو العميل أرسل بيانات الاستلام، أرسلها صافية للنسخ (شاملة `Location link` و`Branch` و`Invoice link` إن وُجدوا).\n"
+        "   - **رسالة التصعيد للفروع أو التوصيل (بالإنجليزي مع `@رقم_الفرع` الحقيقي)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة إنجليزية صافية وجاهزة للنسخ تبدأ بـ `@رقم_الفرع` (أرقام الفروع الرسمية للـ mention في واتساب: Damistan=`@97337619919`, Riffa=`@97337147991`, Sitra=`@97366901991`, Arad=`@97337147992`, Busaiteen=`@97337494991`, Saar=`@97337451991`, Delivery=`@97339333951`).\n"
         "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
         f"{CS_PLAYBOOK_SUMMARY}\n"
         + (f"\n{learned_blob}\n" if learned_blob else "")
@@ -2146,7 +2165,7 @@ def run_ai_agent(
         '- `lookup_delivery_driver` {"query": "39917113|ORD-004362"} -> معرفة السواق (pickup/delivery)، حالة الطلب، والميعاد المجدول من نظام التوصيل (DMS).\n'
         '- `draft_tag_batch` {"tag_name": "", "batch_size": 300} -> معاينة دفعة من الـ untagged وتجهيز بطاقة موافقة لإنشاء التاج التالي (مثلاً 111 لـ 300 عميل).\n'
         '- `inspect_campaigns_and_tags` {} -> فحص الحملات الأخيرة والتاجات المتاحة وعدد الـ untagged.\n'
-        '- `draft_campaign` {"campaign_name": "120", "tag_name": "110", "sender": "97336366777", "template_name": "campaign_the_absence_was_long", "schedule_date": "YYYY-MM-DD", "schedule_time": "08:00"} -> معاينة العدد الفعلي وتجهيز بطاقة موافقة لإنشاء الحملة (الافتراضي: بكرة الساعة 08:00 الصبح).\n'
+        '- `draft_campaign` {"campaign_name": "120", "tag_name": "110", "sender": "97336366777", "template_name": "campaign_the_absence_was_long", "schedule_date": "YYYY-MM-DD", "schedule_time": "08:30"} -> معاينة العدد الفعلي وتجهيز بطاقة موافقة لإنشاء الحملة (الافتراضي: بكرة الساعة 08:30 الصبح).\n'
         '- `list_cases` {"status": "open|all|closed", "urgent_only": false|true} -> عرض حالات Damage & Loss.\n'
         '- `add_damage_case` {"raw_text": "..."} -> **فقط** لشكاوى التلف والفقدان الحقيقية (يضيف ليبل `damaged` تلقائياً على الواتساب).\n'
         '- `update_damage_case` {"case_ref": "CASE-001", "status": "pending|under_repair|awaiting_compensation|closed|rejected", "resolution_type": "repaired|compensated|found|rejected_preexisting", "cost_bhd": 0.0, "comments": "..."} -> تحديث/إغلاق حالة Damage & Loss (ويشيل ليبل `damaged` تلقائياً عند الإغلاق).\n'
@@ -2346,6 +2365,39 @@ def check_and_notify_new_inbox_messages(
                     qrs_v = quick_replies or _get_cached_quick_replies()
                     q22 = next((q for q in qrs_v if str(q.get("id")) == "22"), None)
                     thanks_txt = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
+                    r_th = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=thanks_txt, headless=True)
+                    if r_th.get("ok"):
+                        _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), f"إيصال دفع BenefitPay ({paid_s}) مطابق للفاتورة {inv_no} ({inv_s})", thanks_txt, "QR #22 (إيصال دفع مطابق ✅)")
+                        ok_note = f"⚡ رد تلقائي (دفع مطابق ✅) | {ch.get('name')} ({ch.get('phone')})\n🧾 الفاتورة {inv_no}: {inv_s} = المدفوع: {paid_s}\n✅ أُرسل: عليكم بالعافية الله يغنيكم"
+                        api.send_message(chat_id, ok_note)
+                        if cfg is not None:
+                            mirror_to_team(api, cfg, chat_id, sender_label, ok_note)
+                        continue
+                elif vres.get("match_status") == "mismatch":
+                    diff_v = vres.get("diff_bhd")
+                    diff_s = f"{diff_v:+.3f} BHD" if diff_v is not None else ""
+                    vision_note = f"⚠️ إيصال دفع غير مطابق! الفاتورة {inv_no}: {inv_s} ≠ المدفوع: {paid_s} ({diff_s})"
+                else:
+                    vision_note = f"🧾 إيصال دفع ({paid_s}) — حالة التحويل: {vres.get('payment_status')} (الفاتورة {inv_no}: {inv_s})"
+            elif vres.get("ok") and vres.get("summary_ar"):
+                vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
+        elif api_key and latest_in_tp == "image" and latest_media_url:
+            inv_amt = ch.get("latest_invoice_amount")
+            inv_no = str(ch.get("latest_invoice_no") or "")
+            vres = analyze_customer_image_with_gemini(
+                latest_media_url,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or "image/jpeg"),
+                invoice_amount=float(inv_amt) if inv_amt is not None else None,
+                invoice_no=inv_no,
+            )
+            if vres.get("ok") and vres.get("is_payment_receipt"):
+                paid_s = f"{vres['paid_amount_bhd']:.3f} BHD" if vres.get("paid_amount_bhd") is not None else "غير واضح"
+                inv_s = f"{inv_amt:.3f} BHD" if inv_amt is not None else "غير متوفرة"
+                if vres.get("payment_status") == "success" and vres.get("match_status") == "match":
+                    qrs_v = quick_replies or _get_cached_quick_replies()
+                    q22 = next((q for q in qrs_v if str(q.get("id")) == "22"), None)
+                    thanks_txt = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
                     r_th = send_whatsapp_inbox_reply(
                         conv_id=ch.get("conv_id"),
                         phone=ch.get("phone", ""),
@@ -2388,6 +2440,39 @@ def check_and_notify_new_inbox_messages(
                 api_key,
                 mime_type=str(ch.get("latest_inbound_media_mime") or ""),
             )
+        elif api_key and latest_in_tp == "image" and latest_media_url:
+            inv_amt = ch.get("latest_invoice_amount")
+            inv_no = str(ch.get("latest_invoice_no") or "")
+            vres = analyze_customer_image_with_gemini(
+                latest_media_url,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or "image/jpeg"),
+                invoice_amount=float(inv_amt) if inv_amt is not None else None,
+                invoice_no=inv_no,
+            )
+            if vres.get("ok") and vres.get("is_payment_receipt"):
+                paid_s = f"{vres['paid_amount_bhd']:.3f} BHD" if vres.get("paid_amount_bhd") is not None else "غير واضح"
+                inv_s = f"{inv_amt:.3f} BHD" if inv_amt is not None else "غير متوفرة"
+                if vres.get("payment_status") == "success" and vres.get("match_status") == "match":
+                    qrs_v = quick_replies or _get_cached_quick_replies()
+                    q22 = next((q for q in qrs_v if str(q.get("id")) == "22"), None)
+                    thanks_txt = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
+                    r_th = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=thanks_txt, headless=True)
+                    if r_th.get("ok"):
+                        _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), f"إيصال دفع BenefitPay ({paid_s}) مطابق للفاتورة {inv_no} ({inv_s})", thanks_txt, "QR #22 (إيصال دفع مطابق ✅)")
+                        ok_note = f"⚡ رد تلقائي (دفع مطابق ✅) | {ch.get('name')} ({ch.get('phone')})\n🧾 الفاتورة {inv_no}: {inv_s} = المدفوع: {paid_s}\n✅ أُرسل: عليكم بالعافية الله يغنيكم"
+                        api.send_message(chat_id, ok_note)
+                        if cfg is not None:
+                            mirror_to_team(api, cfg, chat_id, sender_label, ok_note)
+                        continue
+                elif vres.get("match_status") == "mismatch":
+                    diff_v = vres.get("diff_bhd")
+                    diff_s = f"{diff_v:+.3f} BHD" if diff_v is not None else ""
+                    vision_note = f"⚠️ إيصال دفع غير مطابق! الفاتورة {inv_no}: {inv_s} ≠ المدفوع: {paid_s} ({diff_s})"
+                else:
+                    vision_note = f"🧾 إيصال دفع ({paid_s}) — حالة التحويل: {vres.get('payment_status')} (الفاتورة {inv_no}: {inv_s})"
+            elif vres.get("ok") and vres.get("summary_ar"):
+                vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2749,6 +2834,39 @@ def summarize_unread_inbox(
                 api_key,
                 mime_type=str(ch.get("latest_inbound_media_mime") or ""),
             )
+        elif api_key and latest_in_tp == "image" and latest_media_url:
+            inv_amt = ch.get("latest_invoice_amount")
+            inv_no = str(ch.get("latest_invoice_no") or "")
+            vres = analyze_customer_image_with_gemini(
+                latest_media_url,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or "image/jpeg"),
+                invoice_amount=float(inv_amt) if inv_amt is not None else None,
+                invoice_no=inv_no,
+            )
+            if vres.get("ok") and vres.get("is_payment_receipt"):
+                paid_s = f"{vres['paid_amount_bhd']:.3f} BHD" if vres.get("paid_amount_bhd") is not None else "غير واضح"
+                inv_s = f"{inv_amt:.3f} BHD" if inv_amt is not None else "غير متوفرة"
+                if vres.get("payment_status") == "success" and vres.get("match_status") == "match":
+                    qrs_v = quick_replies or _get_cached_quick_replies()
+                    q22 = next((q for q in qrs_v if str(q.get("id")) == "22"), None)
+                    thanks_txt = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
+                    r_th = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=thanks_txt, headless=True)
+                    if r_th.get("ok"):
+                        _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), f"إيصال دفع BenefitPay ({paid_s}) مطابق للفاتورة {inv_no} ({inv_s})", thanks_txt, "QR #22 (إيصال دفع مطابق ✅)")
+                        ok_note = f"⚡ رد تلقائي (دفع مطابق ✅) | {ch.get('name')} ({ch.get('phone')})\n🧾 الفاتورة {inv_no}: {inv_s} = المدفوع: {paid_s}\n✅ أُرسل: عليكم بالعافية الله يغنيكم"
+                        api.send_message(chat_id, ok_note)
+                        if cfg is not None:
+                            mirror_to_team(api, cfg, chat_id, sender_label, ok_note)
+                        continue
+                elif vres.get("match_status") == "mismatch":
+                    diff_v = vres.get("diff_bhd")
+                    diff_s = f"{diff_v:+.3f} BHD" if diff_v is not None else ""
+                    vision_note = f"⚠️ إيصال دفع غير مطابق! الفاتورة {inv_no}: {inv_s} ≠ المدفوع: {paid_s} ({diff_s})"
+                else:
+                    vision_note = f"🧾 إيصال دفع ({paid_s}) — حالة التحويل: {vres.get('payment_status')} (الفاتورة {inv_no}: {inv_s})"
+            elif vres.get("ok") and vres.get("summary_ar"):
+                vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -3209,7 +3327,7 @@ def handle_text_message(
         return
 
     if cmd == "/eod":
-        api.send_message(chat_id, "🌙 جاري تجهيز ملخص نهاية اليوم للجميع (التقرير اليومي + التاجات + حملة 8:00 ص)...")
+        api.send_message(chat_id, "🌙 جاري تجهيز ملخص نهاية اليوم للجميع (التقرير اليومي + تقرير الردود التلقائية + التاجات + حملة 8:30 ص)...")
         run_end_of_day_routine(api, cfg, target_chat_id=None)
         return
 
