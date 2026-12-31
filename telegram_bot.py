@@ -761,7 +761,7 @@ def _suggest_reply_for_chat(
     """Use Gemini to read full thread context and recommend official Quick Replies (\\) + Order Link when relevant."""
     ctx_blob = _format_chat_context(ch, max_msgs=10)
     if not api_key:
-        return {"summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none"}
+        return {"summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
 
     qr_catalog = "\n".join(
         f"ID={q.get('id')} | shortcut=\\{q.get('shortcut') or ''} | title={q.get('title') or ''} | preview={str(q.get('body') or '').replace(chr(10), ' ')[:140]}"
@@ -789,15 +789,16 @@ def _suggest_reply_for_chat(
         "صنّف المحادثة أيضاً في حقل `triage` إلى واحد من 3 قيم فقط:\n"
         "- `no_reply`: العميل ما يحتاج أي رد (قال اوك/تمام/شكراً/تسلم/👍/Alright/reaction/sticker، أو خلّص حجزه في البوت، أو رسالة سبام).\n"
         "- `auto_quick_reply`: استفسار روتيني بسيط وآمن 100% يخلص بالـ Quick Replies الرسمية (أسعار، أوقات عمل، مواقع الفروع، رسوم التوصيل، رابط الطلب، ترحيب عام لطلب موظف بلا نص، أو 'عليكم بالعافية الله يغنيكم' بعد الدفع). ممنوع تماماً استخدامه لو في شكوى أو تلف أو بقع أو استفسار جاهزية بدون فاتورة واضحة أو تغيير موعد/موقع أو فويس/صورة.\n"
-        "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n\n"
+        "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n"
+        "- **رسالة تصعيد للفروع أو التوصيل (`group_escalation_en`)**: إذا كان العميل يشتكي أو عنده مشكلة تحتاج التأكد من **الفرع** (استخرج اسم الفرع من الفاتورة/الريسيت في الشات مثل `@Sitra Branch` أو `@Riffa Branch` أو `@Damistan Branch` أو `@Arad Branch`، أو `@Branch` إذا لم يُذكر) أو من **التوصيل** (`@Delivery`) — مثل رقم خاطئ على الريسيت، طلب متأخر، قطعة ناقصة، تلف/بقعة، تأجيل استلام/توصيل — اكتب في `group_escalation_en` رسالة إنجليزية **صافية ومختصرة ومهنية وجاهزة للنسخ المباشر** تبدأ بمنشن الفرع أو التوصيل وتذكر رقم العميل ورقم الفاتورة إن وُجد (مثال: `@Sitra Branch — Please check, this customer (33264642) is complaining that they received receipt #BL48963 by mistake (wrong number).`). وإذا لا تحتاج تصعيد لفرع أو توصيل اتركها فارغة `\"\"`.\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": ""}'
+        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": "", "group_escalation_en": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
         m = re.search(r"\{.*\}", raw_out, re.DOTALL)
         if not m:
-            return {"triage": "needs_human", "summary": raw_out.strip() or ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": "needs_human", "summary": raw_out.strip() or ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
         parsed = json.loads(m.group(0))
         triage = str(parsed.get("triage") or "needs_human").strip().lower()
         if triage not in ("no_reply", "auto_quick_reply", "needs_human"):
@@ -812,6 +813,7 @@ def _suggest_reply_for_chat(
             triage = "needs_human"
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
         action_txt = str(parsed.get("action") or "").strip()
+        group_esc = str(parsed.get("group_escalation_en") or "").strip()
         use_learned = bool(parsed.get("use_learned"))
         custom = str(parsed.get("custom_bahraini") or "").strip()
         if use_learned and custom:
@@ -822,6 +824,7 @@ def _suggest_reply_for_chat(
                 "messages": [custom],
                 "qr_labels": ["🧠 رد متعلّم من حازم/مصطفى"],
                 "source": "learned",
+                "group_escalation_en": group_esc,
             }
         qr_ids = [str(x).strip() for x in (parsed.get("qr_ids") or []) if str(x).strip()]
         chosen_msgs: list[str] = []
@@ -836,12 +839,12 @@ def _suggest_reply_for_chat(
                     lbl = f"\\{qobj['shortcut']} ({qobj.get('title') or qid})"
                 chosen_labels.append(lbl)
         if chosen_msgs:
-            return {"triage": triage, "summary": summary, "action": action_txt, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply"}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply", "group_escalation_en": group_esc}
         if custom:
-            return {"triage": triage, "summary": summary, "action": action_txt, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom"}
-        return {"triage": triage, "summary": summary, "action": action_txt, "messages": [], "qr_labels": [], "source": "none"}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom", "group_escalation_en": group_esc}
+        return {"triage": triage, "summary": summary, "action": action_txt, "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": group_esc}
     except Exception:
-        return {"triage": "needs_human", "summary": ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none"}
+        return {"triage": "needs_human", "summary": ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
 
 
 def _get_today_seq_state() -> dict[str, Any]:
@@ -2318,6 +2321,7 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
             sug_source = sug.get("source") or "none"
+            group_esc_en = str(sug.get("group_escalation_en") or "").strip()
         else:
             triage = "needs_human"
             summary_txt = _format_chat_context(ch, max_msgs=8)
@@ -2325,6 +2329,7 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = []
             sug_labels = []
             sug_source = "none"
+            group_esc_en = ""
 
         # 1) No reply needed (e.g. reaction / thank you / completed bot booking) -> mark Read directly
         if triage == "no_reply" and ch.get("conv_id"):
@@ -2458,6 +2463,12 @@ def check_and_notify_new_inbox_messages(
             _append_history("team_shared", "assistant", card_msg)
             for target_uid in recipients:
                 api.send_message(target_uid, delivery_card)
+
+        # If this complaint needs Branch or Delivery verification, send a clean standalone copy-paste English escalation message
+        if group_esc_en:
+            _append_history("team_shared", "assistant", group_esc_en)
+            for target_uid in recipients:
+                api.send_message(target_uid, group_esc_en)
 
 
 def check_and_followup_order_links(api: TelegramAPI, cfg: dict[str, Any]) -> None:
@@ -2670,12 +2681,14 @@ def summarize_unread_inbox(
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
             sug_source = sug.get("source") or "none"
+            group_esc_en = str(sug.get("group_escalation_en") or "").strip()
         else:
             triage = "needs_human"
             summary_txt = str(ch.get("latest_inbound_text") or "").strip()[:140]
             sug_msgs = []
             sug_labels = []
             sug_source = "none"
+            group_esc_en = ""
 
         if triage == "no_reply" and ch.get("conv_id") and int(ch.get("unread_count") or 0) > 0:
             try:
@@ -2752,6 +2765,10 @@ def summarize_unread_inbox(
             api.send_message(chat_id, delivery_card)
             if cfg is not None:
                 mirror_to_team(api, cfg, chat_id, sender_label, delivery_card)
+        if group_esc_en:
+            api.send_message(chat_id, group_esc_en)
+            if cfg is not None:
+                mirror_to_team(api, cfg, chat_id, sender_label, group_esc_en)
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
