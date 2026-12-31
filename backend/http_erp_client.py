@@ -805,19 +805,39 @@ def http_pull_inbox_actionable_chats(
         latest_inbound_id: int | None = None
         latest_inbound_text = ""
         latest_inbound_type = "text"
+        latest_inbound_media_url = ""
+        latest_inbound_media_mime = "image/jpeg"
         latest_location_url = ""
+        latest_invoice_no = ""
+        latest_invoice_amount: float | None = None
         for m in msgs:
             loc_url = _extract_location_url(m)
             if loc_url:
                 latest_location_url = loc_url
-            if str(m.get("direction") or "").lower() in ("in", "inbound", "incoming", "received"):
+            m_dir = str(m.get("direction") or "").lower()
+            m_body = str(m.get("body") or m.get("message") or "").strip()
+            if m_dir in ("out", "outbound", "outgoing", "sent") and ("رقم فاتورتك" in m_body or "Invoice Number" in m_body):
+                m_inv = re.search(r"(?:رقم فاتورتك|Invoice Number)\s*[:：]\s*([A-Za-z0-9\-]+)", m_body, re.I)
+                m_amt = re.search(r"(?:المبلغ|Total Amount)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)", m_body, re.I)
+                if m_inv and m_amt:
+                    try:
+                        latest_invoice_no = m_inv.group(1).strip()
+                        latest_invoice_amount = float(m_amt.group(1))
+                    except ValueError:
+                        pass
+            if m_dir in ("in", "inbound", "incoming", "received"):
                 if isinstance(m.get("id"), int):
                     latest_inbound_id = m["id"]
                 m_type = str(m.get("type") or "text").strip().lower() or "text"
                 latest_inbound_type = m_type
-                b = str(m.get("body") or m.get("message") or "").strip()
-                if b:
-                    latest_inbound_text = b
+                med = m.get("media")
+                if isinstance(med, list) and med:
+                    med = med[0]
+                if isinstance(med, dict) and med.get("media_url"):
+                    latest_inbound_media_url = str(med.get("media_url") or "").strip()
+                    latest_inbound_media_mime = str(med.get("media_mime") or "image/jpeg").strip()
+                if m_body:
+                    latest_inbound_text = m_body
                 elif loc_url:
                     latest_inbound_text = f"[Location] {loc_url}"
                 else:
@@ -827,6 +847,11 @@ def http_pull_inbox_actionable_chats(
             sender = "customer" if d in ("in", "inbound", "incoming", "received") else "laundry"
             m_type = str(m.get("type") or "text").strip().lower() or "text"
             raw_b = str(m.get("body") or m.get("message") or "").strip()
+            med = m.get("media")
+            if isinstance(med, list) and med:
+                med = med[0]
+            m_url = str(med.get("media_url") or "").strip() if isinstance(med, dict) else ""
+            m_mime = str(med.get("media_mime") or "image/jpeg").strip() if isinstance(med, dict) else "image/jpeg"
             loc_url = _extract_location_url(m)
             if raw_b:
                 body = raw_b if (not loc_url or loc_url in raw_b) else f"{raw_b}\n{loc_url}"
@@ -834,15 +859,17 @@ def http_pull_inbox_actionable_chats(
                 body = f"[Location] {loc_url}"
             else:
                 body = f"[{m_type}]"
-            recent_msgs.append(
-                {
-                    "id": m.get("id"),
-                    "from": sender,
-                    "type": m_type,
-                    "text": body[:500],
-                    "at": str(m.get("sent_at") or m.get("created_at") or "")[:19],
-                }
-            )
+            rm_item: dict[str, Any] = {
+                "id": m.get("id"),
+                "from": sender,
+                "type": m_type,
+                "text": body[:500],
+                "at": str(m.get("sent_at") or m.get("created_at") or "")[:19],
+            }
+            if m_url:
+                rm_item["media_url"] = m_url
+                rm_item["media_mime"] = m_mime
+            recent_msgs.append(rm_item)
         context_thread = "\n".join(
             f"• [{'عميل' if rm['from'] == 'customer' else '1991'} {rm['at'][11:16] if len(rm['at']) >= 16 else rm['at']}]: {rm['text']}"
             for rm in recent_msgs
@@ -865,6 +892,10 @@ def http_pull_inbox_actionable_chats(
                 "latest_inbound_id": latest_inbound_id,
                 "latest_inbound_type": latest_inbound_type,
                 "latest_inbound_text": latest_inbound_text[:300],
+                "latest_inbound_media_url": latest_inbound_media_url,
+                "latest_inbound_media_mime": latest_inbound_media_mime,
+                "latest_invoice_no": latest_invoice_no,
+                "latest_invoice_amount": latest_invoice_amount,
                 "recent_messages": recent_msgs,
                 "context_thread": context_thread,
             }
