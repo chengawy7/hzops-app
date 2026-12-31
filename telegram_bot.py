@@ -1114,6 +1114,121 @@ def get_gemini_api_key(cfg: dict[str, Any] | None = None) -> str:
     return str(data.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
 
 
+def analyze_customer_image_with_gemini(
+    image_url: str,
+    api_key: str,
+    mime_type: str = "image/jpeg",
+    invoice_amount: float | None = None,
+    invoice_no: str = "",
+) -> dict[str, Any]:
+    """Download an inbound WhatsApp image and analyze it with Gemini Vision.
+    Detects BenefitPay/bank transfer receipts and verifies exact amount match against the latest invoice.
+    """
+    if not image_url or not api_key:
+        return {"ok": False, "image_type": "unknown", "is_payment_receipt": False, "summary_ar": ""}
+    try:
+        img_resp = requests.get(image_url, timeout=20)
+        img_resp.raise_for_status()
+        img_bytes = img_resp.content
+        if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
+            return {"ok": False, "image_type": "unknown", "is_payment_receipt": False, "summary_ar": ""}
+        clean_mime = str(img_resp.headers.get("content-type") or mime_type or "image/jpeg").split(";")[0].strip()
+        if not clean_mime.startswith("image/"):
+            clean_mime = "image/jpeg"
+        b64_img = base64.b64encode(img_bytes).decode("utf-8")
+
+        prompt = (
+            "افحص هذه الصورة المرسلة من عميل إلى مغسلة 1991 Laundry بالبحرين وأرجع JSON فقط بدون أي نص خارجي:\n"
+            '{"image_type": "benefit_receipt|shoe_item|damage_photo|invoice|other", '
+            '"is_payment_receipt": true/false, '
+            '"amount_bhd": 1.400 أو null, '
+            '"payment_status": "success|pending|failed|unknown", '
+            '"summary_ar": "وصف مختصر جداً للصورة بسطر واحد بالعربي"}\n'
+            "قواعد صارمة:\n"
+            "- اجعل `is_payment_receipt: true` فقط إذا كانت الصورة إيصال دفع/تحويل بنكي واضح (BenefitPay / Fawri+ / bank transfer).\n"
+            "- اكتب `amount_bhd` بدقة تامة بالأرقام الإنجليزية (مثل 1.400 أو 12.650).\n"
+            "- لو الصورة حذاء أو ملابس أو بقعة أو تلف، اجعل `is_payment_receipt: false`."
+        )
+        data: dict[str, Any] = {}
+        last_err = ""
+        for mdl in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            resp = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                    "Api-Revision": "2026-05-20",
+                },
+                json={
+                    "model": mdl,
+                    "input": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image", "data": b64_img, "mime_type": clean_mime},
+                    ],
+                },
+                timeout=45,
+            )
+            try:
+                data = resp.json()
+            except ValueError:
+                data = {}
+            if resp.status_code < 400 and not data.get("error"):
+                last_err = ""
+                break
+            last_err = (data.get("error") or {}).get("message") or f"HTTP {resp.status_code}"
+        if last_err:
+            return {"ok": False, "error": last_err, "image_type": "unknown", "is_payment_receipt": False, "summary_ar": ""}
+
+        texts: list[str] = []
+        for step in data.get("steps") or []:
+            if step.get("type") == "model_output":
+                for part in step.get("content") or []:
+                    if part.get("type") == "text" and part.get("text"):
+                        texts.append(part["text"].strip())
+        if not texts and data.get("outputs"):
+            for out in reversed(data["outputs"]):
+                if out.get("text"):
+                    texts.append(str(out["text"]).strip())
+                    break
+        raw_out = " ".join(texts).strip()
+        m = re.search(r"\{.*\}", raw_out, re.DOTALL)
+        if not m:
+            return {"ok": False, "image_type": "unknown", "is_payment_receipt": False, "summary_ar": raw_out[:120]}
+        parsed = json.loads(m.group(0))
+        is_rec = bool(parsed.get("is_payment_receipt"))
+        amt_raw = parsed.get("amount_bhd")
+        paid_amt: float | None = None
+        if amt_raw is not None and str(amt_raw).strip() != "":
+            try:
+                paid_amt = float(str(amt_raw).replace(",", "").strip())
+            except ValueError:
+                paid_amt = None
+        p_status = str(parsed.get("payment_status") or "unknown").strip().lower()
+        img_type = str(parsed.get("image_type") or "other").strip().lower()
+        summary_ar = str(parsed.get("summary_ar") or "").strip()[:140]
+
+        match_status = "no_invoice"
+        diff_bhd: float | None = None
+        if is_rec and invoice_amount is not None and paid_amt is not None:
+            diff_bhd = round(paid_amt - float(invoice_amount), 3)
+            match_status = "match" if abs(diff_bhd) <= 0.005 else "mismatch"
+
+        return {
+            "ok": True,
+            "image_type": img_type,
+            "is_payment_receipt": is_rec,
+            "paid_amount_bhd": paid_amt,
+            "invoice_amount_bhd": invoice_amount,
+            "invoice_no": invoice_no,
+            "payment_status": p_status,
+            "match_status": match_status,
+            "diff_bhd": diff_bhd,
+            "summary_ar": summary_ar,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "image_type": "unknown", "is_payment_receipt": False, "summary_ar": ""}
+
+
 def transcribe_audio_with_gemini(
     audio_bytes: bytes, mime_type: str, api_key: str
 ) -> str:
@@ -2014,6 +2129,58 @@ def check_and_notify_new_inbox_messages(
                     api.send_message(target_uid, note_msg)
                 continue
 
+        # Fast path 3: Inbound image -> Gemini Vision BenefitPay Receipt & Invoice Match Check!
+        vision_note = ""
+        latest_media_url = str(ch.get("latest_inbound_media_url") or "").strip()
+        if api_key and ch.get("latest_inbound_type") == "image" and latest_media_url:
+            inv_amt = ch.get("latest_invoice_amount")
+            inv_no = str(ch.get("latest_invoice_no") or "")
+            vres = analyze_customer_image_with_gemini(
+                latest_media_url,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or "image/jpeg"),
+                invoice_amount=float(inv_amt) if inv_amt is not None else None,
+                invoice_no=inv_no,
+            )
+            if vres.get("ok") and vres.get("is_payment_receipt"):
+                paid_s = f"{vres['paid_amount_bhd']:.3f} BHD" if vres.get("paid_amount_bhd") is not None else "غير واضح"
+                inv_s = f"{inv_amt:.3f} BHD" if inv_amt is not None else "غير متوفرة"
+                if vres.get("payment_status") == "success" and vres.get("match_status") == "match":
+                    qrs_v = quick_replies or _get_cached_quick_replies()
+                    q22 = next((q for q in qrs_v if str(q.get("id")) == "22"), None)
+                    thanks_txt = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
+                    r_th = send_whatsapp_inbox_reply(
+                        conv_id=ch.get("conv_id"),
+                        phone=ch.get("phone", ""),
+                        message_text=thanks_txt,
+                        headless=True,
+                    )
+                    if r_th.get("ok"):
+                        _record_auto_action(
+                            "auto_reply",
+                            ch.get("phone", ""),
+                            ch.get("name", ""),
+                            f"إيصال دفع BenefitPay ({paid_s}) مطابق للفاتورة {inv_no} ({inv_s})",
+                            thanks_txt,
+                            "QR #22 (إيصال دفع مطابق ✅)",
+                        )
+                        ok_note = (
+                            f"⚡ رد تلقائي (دفع مطابق ✅) | {ch.get('name')} ({ch.get('phone')})\n"
+                            f"🧾 الفاتورة {inv_no}: {inv_s} = المدفوع: {paid_s}\n"
+                            f"✅ أُرسل: عليكم بالعافية الله يغنيكم"
+                        )
+                        for target_uid in recipients:
+                            api.send_message(target_uid, ok_note)
+                        continue
+                elif vres.get("match_status") == "mismatch":
+                    diff_v = vres.get("diff_bhd")
+                    diff_s = f"{diff_v:+.3f} BHD" if diff_v is not None else ""
+                    vision_note = f"⚠️ إيصال دفع غير مطابق! الفاتورة {inv_no}: {inv_s} ≠ المدفوع: {paid_s} ({diff_s})"
+                else:
+                    vision_note = f"🧾 إيصال دفع ({paid_s}) — حالة التحويل: {vres.get('payment_status')} (الفاتورة {inv_no}: {inv_s})"
+            elif vres.get("ok") and vres.get("summary_ar"):
+                vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
+
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2097,6 +2264,8 @@ def check_and_notify_new_inbox_messages(
         if hist_block:
             alert_lines.append(f"📜 قبلها:\n{hist_block}")
         alert_lines.append(f"💬 الجديد: {new_line}")
+        if vision_note:
+            alert_lines.append(vision_note)
         if act_line:
             alert_lines.append(f"🎯 الأكشن: {act_line}")
 
