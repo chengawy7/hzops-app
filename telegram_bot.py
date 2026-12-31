@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import getpass
+import html
 import json
 import os
 import platform
@@ -1177,6 +1178,7 @@ class TelegramAPI:
         text: str,
         reply_markup: dict[str, Any] | None = None,
         parse_mode: str = "",
+        disable_web_page_preview: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
@@ -1184,6 +1186,8 @@ class TelegramAPI:
         }
         if parse_mode:
             payload["parse_mode"] = parse_mode
+        if disable_web_page_preview:
+            payload["disable_web_page_preview"] = True
         if reply_markup:
             payload["reply_markup"] = reply_markup
         return self.call("sendMessage", payload)
@@ -2708,6 +2712,8 @@ def mirror_to_team(
     sender_label: str,
     text: str,
     reply_markup: dict[str, Any] | None = None,
+    parse_mode: str = "",
+    disable_web_page_preview: bool = False,
 ) -> None:
     """Send a synchronized copy of bot messages/alerts/drafts to all other authorized team members.
     Skips mirroring when sent inside the configured shared Telegram Team Group (everyone already sees it).
@@ -2719,11 +2725,18 @@ def mirror_to_team(
     if grp_id and src == grp_id:
         return
     label = sender_label or _resolve_sender_label(cfg, src)
-    mirrored = f"👥 [مشترك — {label}]\n{text}"
+    hdr = f"👥 [مشترك — {html.escape(label) if parse_mode == 'HTML' else label}]\n"
+    mirrored = hdr + text
     for uid in sorted(get_allowed_chat_ids(cfg)):
         if uid != src:
             try:
-                api.send_message(uid, mirrored, reply_markup=reply_markup)
+                api.send_message(
+                    uid,
+                    mirrored,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
             except Exception as exc:
                 print(f"[Warn] mirror_to_team failed for {uid}: {exc}")
 
@@ -2766,64 +2779,111 @@ def summarize_unread_inbox(
     cfg: dict[str, Any] | None = None,
     sender_label: str = "",
 ) -> None:
-    api.send_message(chat_id, "جاري فحص رسايل الـ Inbox اللي محتاجة رد...")
-    info = pull_inbox_actionable_chats(limit=8, filter_mode="needs_reply", headless=True)
-    if not info.get("connected"):
+    """Full on-demand 3-tier Inbox Sweep (/work, /run, /inbox):
+    1) Pulls ALL unread chats (plus any unanswered customer handover chats).
+    2) Marks ended/no-reply chats as Read automatically.
+    3) Sends safe official Quick Replies (+ BenefitPay verified thanks + link trouble form) automatically.
+    4) Outputs a grouped 3-category Executive Digest with clickable Dilmun ERP phone links,
+       followed by interactive approval cards + standalone Delivery / @BranchPhone cards for needs_human chats.
+    """
+    api.send_message(chat_id, "⚙️ جاري فحص كل الشاتات الـ Unread والمعلقة وتصنيفها الآن...")
+    unread_info = pull_inbox_actionable_chats(limit=25, filter_mode="unread", headless=True)
+    if not unread_info.get("connected"):
         api.send_message(
             chat_id,
-            f"⚠️ مش قادر أفتح الواتساب دلوقتي: {info.get('error', 'Session expired')}\n"
+            f"⚠️ مش قادر أفتح الواتساب دلوقتي: {unread_info.get('error', 'Session expired')}\n"
             "افتح الداشبورد ← Synchronize ← Login Browser وسجّل دخول في 1991cleaning.com ثم Open Whatsapp (وفعّل Remember Me).",
         )
         return
-    chats = info.get("chats") or []
+
+    chats_by_id: dict[Any, dict[str, Any]] = {}
+    for c in (unread_info.get("chats") or []):
+        key = c.get("conv_id") or c.get("phone")
+        if key:
+            chats_by_id[key] = c
+
+    # Also check open customer-spoke-last handover chats so nothing awaiting reply is missed
+    extra_info = pull_inbox_actionable_chats(limit=15, filter_mode="needs_reply", headless=True)
+    for c in (extra_info.get("chats") or []):
+        key = c.get("conv_id") or c.get("phone")
+        if not key or key in chats_by_id:
+            continue
+        rms = c.get("recent_messages") or []
+        cust_spoke_last = bool(rms and rms[-1].get("from") == "customer")
+        if int(c.get("unread_count") or 0) > 0 or (cust_spoke_last and (c.get("want_to_talk") or c.get("mode") == "AGENT")):
+            chats_by_id[key] = c
+
+    chats = list(chats_by_id.values())
     if not chats:
-        api.send_message(chat_id, "✅ مفيش رسايل عملاء معلقة دلوقتي.")
-        return
-
-    auto_cleared: list[str] = []
-    actionable_chats: list[dict[str, Any]] = []
-    for ch in chats:
-        ended_reason = _detect_conversation_ended_signal(ch)
-        if ended_reason and ch.get("conv_id") and int(ch.get("unread_count") or 0) > 0:
-            try:
-                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
-                _record_auto_action(
-                    "auto_read",
-                    ch.get("phone", ""),
-                    ch.get("name", ""),
-                    str(ch.get("latest_inbound_text") or ended_reason),
-                    "",
-                    ended_reason,
-                )
-                auto_cleared.append(f"{ch.get('name')} ({ch.get('phone')}) [{ended_reason}]")
-                continue
-            except Exception:
-                pass
-        actionable_chats.append(ch)
-
-    if auto_cleared:
-        clr_msg = "👁️ تم تعليم المنتهية كمقروءة مباشرة:\n• " + "\n• ".join(auto_cleared)
-        api.send_message(chat_id, clr_msg)
+        done_empty = "✅ فحصت الشاتات كلها دلوقتي — مفيش أي محادثات Unread أو معلقة بدون رد!"
+        api.send_message(chat_id, done_empty)
         if cfg is not None:
-            mirror_to_team(api, cfg, chat_id, sender_label, clr_msg)
-
-    if not actionable_chats:
-        api.send_message(chat_id, "✅ كل المحادثات المنتهية اتعلّمت مقروءة، ومفيش رسائل تحتاج رد حالياً.")
+            mirror_to_team(api, cfg, chat_id, sender_label, done_empty)
         return
+
+    total_unread = sum(1 for c in chats if int(c.get("unread_count") or 0) > 0)
+
+    # Record latest_inbound_id into seen_inbound_ids so the 7-min watcher doesn't duplicate right after /work
+    st_seen = _load_json_store(INBOX_STATE_PATH, {"seen_inbound_ids": []})
+    seen_ids: list[int] = [int(x) for x in (st_seen.get("seen_inbound_ids") or []) if str(x).isdigit()]
+    seen_set = set(seen_ids)
+    for c in chats:
+        lid = c.get("latest_inbound_id")
+        if isinstance(lid, int) and lid not in seen_set:
+            seen_ids.append(lid)
+            seen_set.add(lid)
+    st_seen["seen_inbound_ids"] = seen_ids[-400:]
+    _save_json_store(INBOX_STATE_PATH, st_seen)
+
+    def _html_phone_link(c_obj: dict[str, Any]) -> str:
+        ph_s = html.escape(str(c_obj.get("phone") or "—").strip())
+        cid_s = c_obj.get("conv_id")
+        if cid_s:
+            return f'<a href="https://whatsapp.dilmun-erp.com/inbox/{cid_s}">{ph_s}</a>'
+        return ph_s
+
+    auto_read_lines: list[str] = []
+    auto_reply_lines: list[str] = []
+    needs_human_lines: list[str] = []
+    pending_cards_to_send: list[dict[str, Any]] = []
 
     quick_replies = _get_cached_quick_replies() if api_key else []
-    for ch in actionable_chats[:6]:
+
+    for ch in chats[:25]:
+        nm_esc = html.escape(str(ch.get("name") or "عميل").strip())
+        ph_lnk = _html_phone_link(ch)
+        is_unread = int(ch.get("unread_count") or 0) > 0
+
+        # Fast path 1: Reaction (❤️/👍/✅), Sticker, or clear closing ack
+        ended_reason = _detect_conversation_ended_signal(ch)
+        if ended_reason and ch.get("conv_id"):
+            if is_unread:
+                try:
+                    http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                except Exception:
+                    pass
+            _record_auto_action(
+                "auto_read",
+                ch.get("phone", ""),
+                ch.get("name", ""),
+                str(ch.get("latest_inbound_text") or ended_reason),
+                "",
+                ended_reason,
+            )
+            auto_read_lines.append(f"• {nm_esc} ({ph_lnk}) — {html.escape(ended_reason)}")
+            continue
+
+        # Fast path 2: Link trouble -> send manual order form ('زودنا') directly
         trouble_qr = _detect_order_link_trouble_reply(ch, quick_replies or _get_cached_quick_replies())
         if trouble_qr and ch.get("conv_id"):
             form_txt, form_lbl = trouble_qr
             r_form = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=form_txt, headless=True)
             if r_form.get("ok"):
                 _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), form_txt[:220], form_lbl)
-                done_f = f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n💬 العميل: {str(ch.get('latest_inbound_text') or '')[:100]}\n✅ أُرسل: {form_lbl}"
-                api.send_message(chat_id, done_f)
-                if cfg is not None:
-                    mirror_to_team(api, cfg, chat_id, sender_label, done_f)
+                auto_reply_lines.append(f"• {nm_esc} ({ph_lnk}) ← <b>{html.escape(form_lbl)}</b>")
                 continue
+
+        # Fast path 3: Voice / Video / Image (BenefitPay Vision OCR)
         vision_note = ""
         latest_media_url = str(ch.get("latest_inbound_media_url") or "").strip()
         latest_in_tp = str(ch.get("latest_inbound_type") or "").lower()
@@ -2854,10 +2914,9 @@ def summarize_unread_inbox(
                     r_th = send_whatsapp_inbox_reply(conv_id=ch.get("conv_id"), phone=ch.get("phone", ""), message_text=thanks_txt, headless=True)
                     if r_th.get("ok"):
                         _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), f"إيصال دفع BenefitPay ({paid_s}) مطابق للفاتورة {inv_no} ({inv_s})", thanks_txt, "QR #22 (إيصال دفع مطابق ✅)")
-                        ok_note = f"⚡ رد تلقائي (دفع مطابق ✅) | {ch.get('name')} ({ch.get('phone')})\n🧾 الفاتورة {inv_no}: {inv_s} = المدفوع: {paid_s}\n✅ أُرسل: عليكم بالعافية الله يغنيكم"
-                        api.send_message(chat_id, ok_note)
-                        if cfg is not None:
-                            mirror_to_team(api, cfg, chat_id, sender_label, ok_note)
+                        auto_reply_lines.append(
+                            f"• {nm_esc} ({ph_lnk}) ← <b>عليكم بالعافية الله يغنيكم</b> (إيصال مطابق {html.escape(paid_s)} ✅)"
+                        )
                         continue
                 elif vres.get("match_status") == "mismatch":
                     diff_v = vres.get("diff_bhd")
@@ -2867,6 +2926,7 @@ def summarize_unread_inbox(
                     vision_note = f"🧾 إيصال دفع ({paid_s}) — حالة التحويل: {vres.get('payment_status')} (الفاتورة {inv_no}: {inv_s})"
             elif vres.get("ok") and vres.get("summary_ar"):
                 vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
+
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2883,15 +2943,19 @@ def summarize_unread_inbox(
             sug_source = "none"
             group_esc_en = ""
 
-        if triage == "no_reply" and ch.get("conv_id") and int(ch.get("unread_count") or 0) > 0:
-            try:
-                http_mark_whatsapp_chat_read(int(ch["conv_id"]))
-                _record_auto_action("auto_read", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), "", summary_txt)
-                api.send_message(chat_id, f"👁️ مقروءة: {ch.get('name')} ({ch.get('phone')}) — {summary_txt[:80]}")
-                continue
-            except Exception:
-                pass
+        # Category 1: No reply needed -> mark Read
+        if triage == "no_reply" and ch.get("conv_id"):
+            if is_unread:
+                try:
+                    http_mark_whatsapp_chat_read(int(ch["conv_id"]))
+                except Exception:
+                    pass
+            _record_auto_action("auto_read", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), "", summary_txt)
+            short_r = html.escape(str(summary_txt or "").replace("\n", " ").strip()[:85])
+            auto_read_lines.append(f"• {nm_esc} ({ph_lnk}) — {short_r}")
+            continue
 
+        # Category 2: Official Quick Reply -> send directly
         if triage == "auto_quick_reply" and sug_source == "quick_reply" and sug_msgs and ch.get("conv_id"):
             auto_ok = True
             for i_m, m_txt in enumerate(sug_msgs):
@@ -2904,17 +2968,21 @@ def summarize_unread_inbox(
             if auto_ok:
                 lbl_str = " + ".join(sug_labels) if sug_labels else "Quick Reply"
                 _record_auto_action("auto_reply", ch.get("phone", ""), ch.get("name", ""), str(ch.get("latest_inbound_text") or ""), "\n---\n".join(m[:220] for m in sug_msgs), lbl_str)
-                done_q = f"⚡ رد تلقائي | {ch.get('name')} ({ch.get('phone')})\n💬 العميل: {str(ch.get('latest_inbound_text') or '')[:100]}\n✅ أُرسل: {lbl_str}"
-                api.send_message(chat_id, done_q)
-                if cfg is not None:
-                    mirror_to_team(api, cfg, chat_id, sender_label, done_q)
+                auto_reply_lines.append(f"• {nm_esc} ({ph_lnk}) ← <b>{html.escape(lbl_str)}</b>")
                 continue
+
+        # Category 3: Needs Hazem's approval or direct intervention
         seq_num = _assign_daily_seq_number(ch, summary_txt)
         hist_block, new_line = _build_mini_history_and_new(ch, max_history=4)
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
         act_line = str((sug.get("action") if api_key else "") or short_ctx).replace("\n", " ").strip()[:140]
         learn_ctx = f"{short_ctx} | {new_line}" if new_line else short_ctx
         erp_link = f"https://whatsapp.dilmun-erp.com/inbox/{ch.get('conv_id')}" if ch.get("conv_id") else ""
+
+        needs_human_lines.append(
+            f"• <b>#{seq_num}</b> {nm_esc} ({ph_lnk}) — {html.escape(short_ctx[:95])}"
+        )
+
         lines_card = [f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"]
         if erp_link:
             lines_card.append(f"🔗 فتح الشات: {erp_link}")
@@ -2949,19 +3017,51 @@ def summarize_unread_inbox(
                     ]
                 ]
             }
-        card_txt = "\n".join(lines_card)
-        api.send_message(chat_id, card_txt, reply_markup=markup_card)
+
+        pending_cards_to_send.append(
+            {
+                "card_txt": "\n".join(lines_card),
+                "markup": markup_card,
+                "delivery_card": _extract_delivery_card_if_present(ch),
+                "group_esc_en": group_esc_en,
+            }
+        )
+
+    # 1) Send the Executive 3-Category Summary Digest FIRST (with clickable HTML phone links!)
+    total_scanned = len(auto_read_lines) + len(auto_reply_lines) + len(needs_human_lines)
+    digest_parts = [
+        f"📊 <b>ملخص فحص الشاتات</b> (إجمالي: <b>{total_scanned}</b> | Unread حالياً: <b>{total_unread}</b>)",
+        f"👁️ مقروءة تلقائياً: <b>{len(auto_read_lines)}</b> | ⚡ رد تلقائي: <b>{len(auto_reply_lines)}</b> | 🎯 تحتاج تدخلك: <b>{len(needs_human_lines)}</b>",
+    ]
+    if auto_read_lines:
+        digest_parts.append("\n1️⃣ <b>اتعملت Read تلقائياً (لا تحتاج رد):</b>\n" + "\n".join(auto_read_lines))
+    if auto_reply_lines:
+        digest_parts.append("\n2️⃣ <b>تم الرد تلقائياً بالـ Quick Replies:</b>\n" + "\n".join(auto_reply_lines))
+    if needs_human_lines:
+        digest_parts.append("\n3️⃣ <b>تحتاج موافقتك / تدخلك المباشر (البطاقات بالأسفل 👇):</b>\n" + "\n".join(needs_human_lines))
+    else:
+        digest_parts.append("\n✅ <b>لا توجد أي محادثة تحتاج تدخلك حالياً!</b>")
+
+    digest_html = "\n".join(digest_parts)
+    for chunk_start in range(0, len(digest_html), 3800):
+        chunk = digest_html[chunk_start:chunk_start + 3800]
+        api.send_message(chat_id, chunk, parse_mode="HTML", disable_web_page_preview=True)
         if cfg is not None:
-            mirror_to_team(api, cfg, chat_id, sender_label, card_txt, reply_markup=markup_card)
-        delivery_card = _extract_delivery_card_if_present(ch)
-        if delivery_card:
-            api.send_message(chat_id, delivery_card)
+            mirror_to_team(api, cfg, chat_id, sender_label, chunk, parse_mode="HTML", disable_web_page_preview=True)
+
+    # 2) Send each actionable needs_human card + standalone Delivery Card + standalone @BranchPhone English escalation
+    for item in pending_cards_to_send:
+        api.send_message(chat_id, item["card_txt"], reply_markup=item["markup"], disable_web_page_preview=True)
+        if cfg is not None:
+            mirror_to_team(api, cfg, chat_id, sender_label, item["card_txt"], reply_markup=item["markup"], disable_web_page_preview=True)
+        if item["delivery_card"]:
+            api.send_message(chat_id, item["delivery_card"], disable_web_page_preview=True)
             if cfg is not None:
-                mirror_to_team(api, cfg, chat_id, sender_label, delivery_card)
-        if group_esc_en:
-            api.send_message(chat_id, group_esc_en)
+                mirror_to_team(api, cfg, chat_id, sender_label, item["delivery_card"], disable_web_page_preview=True)
+        if item["group_esc_en"]:
+            api.send_message(chat_id, item["group_esc_en"], disable_web_page_preview=True)
             if cfg is not None:
-                mirror_to_team(api, cfg, chat_id, sender_label, group_esc_en)
+                mirror_to_team(api, cfg, chat_id, sender_label, item["group_esc_en"], disable_web_page_preview=True)
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
@@ -3171,20 +3271,21 @@ def handle_text_message(
             chat_id,
             "أهلاً بيك يا حازم! أنا مساعد 1991 Laundry.\n\n"
             "الأوامر السريعة:\n"
+            "/work (أو /run) — فحص شامل لكل الشاتات الـ Unread (يعمل Read للمنتهي + يرد تلقائياً بـ Quick Replies + يعرض لك اللي يحتاج تدخلك)\n"
+            "/autoreplies — سجل الرسائل اللي اترد عليها تلقائياً اليوم\n"
             "/status — ملخص الحالة كلها دلوقتي\n"
             "/alerts — الحالات المتأخرة والعملاء المتضايقين\n"
             "/daily — رسالة الواتساب اليومية (أو /daily 2026-12-25)\n"
+            "/eod — روتين نهاية اليوم (التقرير اليومي + التاجات + حملة 8:30 ص)\n"
             "/modamall — حالة الجواتي في ورشة مودا مول (Love My Bag)\n"
             "/wa_qr — ربط واتساب خدمة العملاء بـ QR Code (قراءة الجروبات 24/7)\n"
             "/wa_pair 973XXXXXXXX — ربط واتساب بكود 8 أرقام (على نفس الموبايل)\n"
             "/wa_groups — عرض جروبات واتساب المربوطة\n"
             "/sync_damaged — مزامنة ليبل damaged (إضافة المفتوحة وحذف المغلقة)\n"
             "/sync_wa_cases — فحص جروب damaged_and_lost والبحث في before ثم معاينة وموافقة\n"
-            "/inbox — فحص المحادثات غير المقروءة\n"
-            "/tasks — المهام المستنية موافقتك (Approve)\n"
-            "/sync — مزامنة الداشبورد وinbox وDilmun ERP\n"
+            "/learned — عرض الردود المخصصة اللي تعلّمها البوت\n"
             "/cloud — فحص مكان تشغيل البوت (سحابة 24/7 ولا لابتوب)\n\n"
-            "وتقدر تكلمني عادي بالمصري أو الإنجليزي (كتابة أو فويس) — ومش هضيف أي Case في Damage & Loss إلا لو الرسالة فعلاً شكوى تلف أو فقدان!",
+            "وتقدر تكلمني عادي بالمصري أو الإنجليزي (كتابة أو فويس) — وتقولي مثلاً (رد على محادثة رقم 1 بكذا)!",
         )
         return
 
@@ -3322,7 +3423,7 @@ def handle_text_message(
         mirror_to_team(api, cfg, chat_id, sender_label, out, reply_markup=markup)
         return
 
-    if cmd == "/inbox":
+    if cmd in ("/work", "/run", "/check", "/inbox"):
         summarize_unread_inbox(api, chat_id, get_gemini_api_key(cfg), cfg=cfg, sender_label=sender_label)
         return
 
@@ -3786,6 +3887,23 @@ def run_bot_loop() -> None:
         sys.exit(1)
 
     api = TelegramAPI(token)
+    try:
+        api.call(
+            "setMyCommands",
+            {
+                "commands": [
+                    {"command": "work", "description": "فحص كل الشاتات الـ Unread (Read + رد تلقائي + اللي يحتاج تدخلك)"},
+                    {"command": "run", "description": "نفس /work — فحص وتنفيذ الشاتات فوراً"},
+                    {"command": "autoreplies", "description": "سجل الرسائل اللي اترد عليها تلقائياً اليوم"},
+                    {"command": "daily", "description": "التقرير اليومي (نسخة المدير + التفصيلية)"},
+                    {"command": "eod", "description": "روتين نهاية اليوم (تقرير + تاج 300 + حملة 8:30 ص)"},
+                    {"command": "status", "description": "ملخص الداشبورد والحالات المفتوحة"},
+                    {"command": "learned", "description": "الردود المخصصة اللي تعلّمها البوت"},
+                ]
+            },
+        )
+    except Exception:
+        pass
     owner_chat_id = str(cfg.get("chat_id") or "").strip()
     interval_sec = max(300, int(cfg.get("check_interval_minutes") or 30) * 60)
     inbox_interval_sec = max(180, int(cfg.get("inbox_check_minutes") or 7) * 60)
@@ -4045,7 +4163,7 @@ def run_bot_loop() -> None:
                 if (
                     chat_type == "private"
                     and text.strip()
-                    and not text.strip().lower().startswith(("/start", "/help", "/users", "/remove", "/setgroup", "/unsetgroup"))
+                    and not text.strip().lower().startswith(("/start", "/help", "/users", "/remove", "/setgroup", "/unsetgroup", "/work", "/run", "/check", "/inbox", "/autoreplies", "/eod"))
                 ):
                     for uid in sorted(get_allowed_chat_ids(cfg)):
                         if uid != chat_id:
