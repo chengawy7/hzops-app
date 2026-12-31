@@ -757,12 +757,12 @@ BRANCH_PHONES_PATH = DATA_DIR / "branch_phones.json"
 
 DEFAULT_BRANCH_PHONES: dict[str, str] = {
     "damistan": "97337619919",
-    "riffa": "",
-    "sitra": "",
-    "arad": "",
-    "busaiteen": "",
-    "saar": "",
-    "delivery": "",
+    "riffa": "97337147991",
+    "sitra": "97366901991",
+    "arad": "97337147992",
+    "busaiteen": "97337494991",
+    "saar": "97337451991",
+    "delivery": "97339333951",
 }
 
 
