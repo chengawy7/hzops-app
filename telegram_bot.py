@@ -753,6 +753,53 @@ def _get_cached_quick_replies(max_age_sec: int = 1800) -> list[dict[str, Any]]:
     return list(_QR_CACHE["items"])
 
 
+BRANCH_PHONES_PATH = DATA_DIR / "branch_phones.json"
+
+DEFAULT_BRANCH_PHONES: dict[str, str] = {
+    "damistan": "97337619919",
+    "riffa": "",
+    "sitra": "",
+    "arad": "",
+    "busaiteen": "",
+    "saar": "",
+    "delivery": "",
+}
+
+
+def _load_branch_phones() -> dict[str, str]:
+    merged = dict(DEFAULT_BRANCH_PHONES)
+    saved = _load_json_store(BRANCH_PHONES_PATH, {})
+    if isinstance(saved, dict):
+        for k, v in saved.items():
+            key = str(k or "").strip().lower()
+            digits = re.sub(r"\D+", "", str(v or ""))
+            if key and digits:
+                merged[key] = digits if digits.startswith("973") or len(digits) > 8 else f"973{digits}"
+    return merged
+
+
+def _replace_branch_mentions_with_numbers(text: str) -> str:
+    """Replace @BranchName / @Delivery placeholders with @<phone> for real WhatsApp mentions."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    bmap = _load_branch_phones()
+    aliases: list[tuple[str, str]] = [
+        ("damistan", r"@(?:Damistan(?:\s+Branch)?|فرع\s*دمستان|دمستان)"),
+        ("riffa", r"@(?:Riffa(?:\s+Branch)?|فرع\s*الرفاع|الرفاع)"),
+        ("sitra", r"@(?:Sitra(?:\s+Branch)?|فرع\s*سترة|سترة)"),
+        ("arad", r"@(?:Arad(?:\s+Branch)?|فرع\s*عراد|عراد)"),
+        ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|فرع\s*البسيتين|البسيتين)"),
+        ("saar", r"@(?:Saar(?:\s+Branch)?|فرع\s*سار|سار)"),
+        ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري)"),
+    ]
+    for key, pat in aliases:
+        num = bmap.get(key, "")
+        if num:
+            s = re.sub(pat, f"@{num}", s, flags=re.IGNORECASE)
+    return s
+
+
 def _suggest_reply_for_chat(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
@@ -790,7 +837,7 @@ def _suggest_reply_for_chat(
         "- `no_reply`: العميل ما يحتاج أي رد (قال اوك/تمام/شكراً/تسلم/👍/Alright/reaction/sticker، أو خلّص حجزه في البوت، أو رسالة سبام).\n"
         "- `auto_quick_reply`: استفسار روتيني بسيط وآمن 100% يخلص بالـ Quick Replies الرسمية (أسعار، أوقات عمل، مواقع الفروع، رسوم التوصيل، رابط الطلب، ترحيب عام لطلب موظف بلا نص، أو 'عليكم بالعافية الله يغنيكم' بعد الدفع). ممنوع تماماً استخدامه لو في شكوى أو تلف أو بقع أو استفسار جاهزية بدون فاتورة واضحة أو تغيير موعد/موقع أو فويس/صورة.\n"
         "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n"
-        "- **رسالة تصعيد للفروع أو التوصيل (`group_escalation_en`)**: إذا كان العميل يشتكي أو عنده مشكلة تحتاج التأكد من **الفرع** (استخرج اسم الفرع من الفاتورة/الريسيت في الشات مثل `@Sitra Branch` أو `@Riffa Branch` أو `@Damistan Branch` أو `@Arad Branch`، أو `@Branch` إذا لم يُذكر) أو من **التوصيل** (`@Delivery`) — مثل رقم خاطئ على الريسيت، طلب متأخر، قطعة ناقصة، تلف/بقعة، تأجيل استلام/توصيل — اكتب في `group_escalation_en` رسالة إنجليزية **صافية ومختصرة ومهنية وجاهزة للنسخ المباشر** تبدأ بمنشن الفرع أو التوصيل وتذكر رقم العميل ورقم الفاتورة إن وُجد (مثال: `@Sitra Branch — Please check, this customer (33264642) is complaining that they received receipt #BL48963 by mistake (wrong number).`). وإذا لا تحتاج تصعيد لفرع أو توصيل اتركها فارغة `\"\"`.\n\n"
+        "- **رسالة تصعيد للفروع أو التوصيل (`group_escalation_en`)**: إذا كان العميل يشتكي أو عنده مشكلة تحتاج التأكد من **الفرع** (استخرج اسم الفرع من الفاتورة/الريسيت في الشات مثل `@Damistan Branch` أو `@Sitra Branch` أو `@Riffa Branch` أو `@Arad Branch` أو `@Busaiteen Branch` أو `@Saar Branch`، أو `@Branch` إذا لم يُذكر) أو من **التوصيل** (`@Delivery`) — مثل رقم خاطئ على الريسيت، طلب متأخر، قطعة ناقصة، تلف/بقعة، تأجيل استلام/توصيل — اكتب في `group_escalation_en` رسالة إنجليزية **صافية ومختصرة ومهنية وجاهزة للنسخ المباشر** تبدأ بمنشن الفرع أو التوصيل (وسيتم استبدال الاسم تلقائياً بـ `@رقم_الفرع` لعمل mention حقيقي في واتساب) وتذكر رقم العميل ورقم الفاتورة إن وُجد (مثال: `@Sitra Branch — Please check, this customer (33264642) is complaining that they received receipt #BL48963 by mistake (wrong number).`). وإذا لا تحتاج تصعيد لفرع أو توصيل اتركها فارغة `\"\"`.\n\n"
         "أرجع JSON فقط بدون markdown:\n"
         '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": "", "group_escalation_en": ""}'
     )
@@ -813,7 +860,7 @@ def _suggest_reply_for_chat(
             triage = "needs_human"
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
         action_txt = str(parsed.get("action") or "").strip()
-        group_esc = str(parsed.get("group_escalation_en") or "").strip()
+        group_esc = _replace_branch_mentions_with_numbers(str(parsed.get("group_escalation_en") or "").strip())
         use_learned = bool(parsed.get("use_learned"))
         custom = str(parsed.get("custom_bahraini") or "").strip()
         if use_learned and custom:
