@@ -393,6 +393,14 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         if tm2:
             pref_time = tm2.group(1).strip()
 
+    all_joined = "\n".join(str(m.get("text") or "") for m in (ch.get("recent_messages") or []))
+    inv_link_m = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", all_joined, re.IGNORECASE)
+    inv_link = inv_link_m.group(1).strip() if inv_link_m else ""
+    branch_name = ""
+    br_m = re.search(r"(?:Branch|الفرع)\s*[:：\-]?\s*([^\n]+)", all_joined, re.IGNORECASE)
+    if br_m:
+        branch_name = br_m.group(1).strip()
+
     lines = [
         f"Name: {name}",
         f"Phone number: {phone}",
@@ -404,6 +412,10 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         f"Service: {service}",
         f"Preferred time for pick up: {pref_time}",
     ]
+    if branch_name:
+        lines.append(f"Branch: {branch_name}")
+    if inv_link:
+        lines.append(f"Invoice link: {inv_link}")
     return "\n".join(lines)
 
 
@@ -833,9 +845,20 @@ def _suggest_reply_for_chat(
 
 
 def _get_today_seq_state() -> dict[str, Any]:
+    """2-day rolling reference code table so Hazem can reference '#1, #2, ...' across multiple reports."""
     state = _load_json_store(INBOX_STATE_PATH, {"seen_inbound_ids": []})
-    today_bh = datetime.now(BH_TZ).date().isoformat()
-    if state.get("daily_seq_date") != today_bh:
+    today_dt = datetime.now(BH_TZ).date()
+    today_bh = today_dt.isoformat()
+    start_str = str(state.get("daily_seq_date") or "").strip()
+    need_reset = True
+    if start_str:
+        try:
+            start_dt = date.fromisoformat(start_str)
+            if 0 <= (today_dt - start_dt).days < 2:
+                need_reset = False
+        except ValueError:
+            need_reset = True
+    if need_reset:
         state["daily_seq_date"] = today_bh
         state["daily_seq_counter"] = 0
         state["daily_seq_map"] = {}
@@ -844,17 +867,34 @@ def _get_today_seq_state() -> dict[str, Any]:
 
 
 def _assign_daily_seq_number(ch: dict[str, Any], summary: str = "") -> int:
+    """Assign (or reuse within the 2-day rolling window) a stable #code for this conversation."""
     state = _get_today_seq_state()
+    smap = state.setdefault("daily_seq_map", {})
+    cid = ch.get("conv_id")
+    phone = str(ch.get("phone") or "").strip()
+    now_hm = datetime.now(BH_TZ).strftime("%H:%M")
+
+    # Reuse existing code if this conv_id (or same phone) already has one in the current 2-day window
+    for k, entry in smap.items():
+        if not isinstance(entry, dict):
+            continue
+        if (cid is not None and entry.get("conv_id") == cid) or (phone and entry.get("phone") == phone):
+            entry["name"] = str(ch.get("name") or entry.get("name") or "عميل").strip()
+            if summary:
+                entry["summary"] = str(summary).replace("\n", " ")[:160]
+            entry["at"] = now_hm
+            _save_json_store(INBOX_STATE_PATH, state)
+            return int(entry.get("num") or k)
+
     num = int(state.get("daily_seq_counter") or 0) + 1
     state["daily_seq_counter"] = num
-    smap = state.setdefault("daily_seq_map", {})
     smap[str(num)] = {
         "num": num,
-        "conv_id": ch.get("conv_id"),
-        "phone": str(ch.get("phone") or "").strip(),
+        "conv_id": cid,
+        "phone": phone,
         "name": str(ch.get("name") or "عميل").strip(),
         "summary": str(summary or "").replace("\n", " ")[:160],
-        "at": datetime.now(BH_TZ).strftime("%H:%M"),
+        "at": now_hm,
     }
     _save_json_store(INBOX_STATE_PATH, state)
     return num
@@ -1714,6 +1754,12 @@ def _execute_agent_tool(
             bh_msg,
             context_summary=str((seq_hit or {}).get("summary") or "").strip(),
         )
+        # Mark as custom-taught so approving it automatically trains learned_replies.json
+        drafts_all = _load_json_store(WA_DRAFTS_PATH, {})
+        if draft["draft_id"] in drafts_all:
+            drafts_all[draft["draft_id"]]["is_custom_taught"] = True
+            _save_json_store(WA_DRAFTS_PATH, drafts_all)
+        draft["is_custom_taught"] = True
         return {
             "ok": True,
             "draft": draft,
@@ -2145,17 +2191,6 @@ def check_and_notify_new_inbox_messages(
         return
     quick_replies = _get_cached_quick_replies() if api_key else []
 
-    auto_read_lines: list[str] = []
-    auto_reply_lines: list[str] = []
-    needs_human_lines: list[str] = []
-
-    def _erp_phone_link(c_obj: dict[str, Any]) -> str:
-        ph_s = str(c_obj.get("phone") or "").strip()
-        cid_s = c_obj.get("conv_id")
-        if cid_s:
-            return f'<a href="https://whatsapp.dilmun-erp.com/inbox/{cid_s}">{ph_s}</a>'
-        return ph_s
-
     for ch in new_alerts[:8]:
         # Fast path 1: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
         ended_reason = _detect_conversation_ended_signal(ch)
@@ -2265,6 +2300,16 @@ def check_and_notify_new_inbox_messages(
             elif vres.get("ok") and vres.get("summary_ar"):
                 vision_note = f"🖼️ محتوى الصورة: {vres['summary_ar']}"
 
+        vision_note = ""
+        latest_media_url = str(ch.get("latest_inbound_media_url") or "").strip()
+        latest_in_tp = str(ch.get("latest_inbound_type") or "").lower()
+        if api_key and latest_media_url and latest_in_tp in ("audio", "voice", "video"):
+            vision_note = analyze_customer_media_with_gemini(
+                latest_media_url,
+                latest_in_tp,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or ""),
+            )
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2608,6 +2653,16 @@ def summarize_unread_inbox(
                 if cfg is not None:
                     mirror_to_team(api, cfg, chat_id, sender_label, done_f)
                 continue
+        vision_note = ""
+        latest_media_url = str(ch.get("latest_inbound_media_url") or "").strip()
+        latest_in_tp = str(ch.get("latest_inbound_type") or "").lower()
+        if api_key and latest_media_url and latest_in_tp in ("audio", "voice", "video"):
+            vision_note = analyze_customer_media_with_gemini(
+                latest_media_url,
+                latest_in_tp,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or ""),
+            )
         if api_key:
             sug = _suggest_reply_for_chat(ch, quick_replies, api_key)
             triage = sug.get("triage") or "needs_human"
@@ -2660,6 +2715,8 @@ def summarize_unread_inbox(
         if hist_block:
             lines_card.append(f"📜 قبلها:\n{hist_block}")
         lines_card.append(f"💬 الجديد: {new_line}")
+        if vision_note:
+            lines_card.append(vision_note)
         if act_line:
             lines_card.append(f"🎯 الأكشن: {act_line}")
         if sug_msgs:
@@ -2690,6 +2747,11 @@ def summarize_unread_inbox(
         api.send_message(chat_id, card_txt, reply_markup=markup_card)
         if cfg is not None:
             mirror_to_team(api, cfg, chat_id, sender_label, card_txt, reply_markup=markup_card)
+        delivery_card = _extract_delivery_card_if_present(ch)
+        if delivery_card:
+            api.send_message(chat_id, delivery_card)
+            if cfg is not None:
+                mirror_to_team(api, cfg, chat_id, sender_label, delivery_card)
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
