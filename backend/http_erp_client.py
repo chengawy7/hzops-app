@@ -657,7 +657,7 @@ def _extract_location_url(m: dict[str, Any]) -> str:
     if isinstance(loc, dict):
         lat = lat or loc.get("latitude") or loc.get("lat")
         lng = lng or loc.get("longitude") or loc.get("lng") or loc.get("lon")
-    for nested_key in ("payload", "meta", "media", "data"):
+    for nested_key in ("payload", "meta", "media", "data", "raw"):
         sub = m.get(nested_key)
         if isinstance(sub, str) and sub.strip().startswith("{"):
             try:
@@ -671,6 +671,15 @@ def _extract_location_url(m: dict[str, Any]) -> str:
             if isinstance(sloc, dict):
                 lat = lat or sloc.get("latitude") or sloc.get("lat")
                 lng = lng or sloc.get("longitude") or sloc.get("lng") or sloc.get("lon")
+            if (lat is None or lng is None) and isinstance(sub.get("entry"), list):
+                try:
+                    wmsg = sub["entry"][0]["changes"][0]["value"]["messages"][0]
+                    wloc = wmsg.get("location") if isinstance(wmsg, dict) else None
+                    if isinstance(wloc, dict):
+                        lat = lat or wloc.get("latitude") or wloc.get("lat")
+                        lng = lng or wloc.get("longitude") or wloc.get("lng") or wloc.get("lon")
+                except (IndexError, KeyError, TypeError):
+                    pass
     if lat is not None and lng is not None:
         try:
             flat, flng = float(lat), float(lng)
