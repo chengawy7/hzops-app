@@ -37,6 +37,7 @@ from backend.attribution import normalize_bh_phone
 from backend.http_erp_client import (
     http_find_pending_order_link_followups,
     http_mark_whatsapp_chat_read,
+    fetch_invoice_metadata,
 )
 from backend.cs_knowledge import (
     CS_PLAYBOOK_SUMMARY,
@@ -395,11 +396,15 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
 
     all_joined = "\n".join(str(m.get("text") or "") for m in (ch.get("recent_messages") or []))
     inv_link_m = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", all_joined, re.IGNORECASE)
-    inv_link = inv_link_m.group(1).strip() if inv_link_m else ""
+    inv_link = inv_link_m.group(1).strip() if inv_link_m else str(ch.get("latest_invoice_url") or "").strip()
     branch_name = ""
     br_m = re.search(r"(?:Branch|الفرع)\s*[:：\-]?\s*([^\n]+)", all_joined, re.IGNORECASE)
     if br_m:
         branch_name = br_m.group(1).strip()
+    elif inv_link:
+        imeta = fetch_invoice_metadata(inv_link)
+        if imeta.get("branch"):
+            branch_name = imeta["branch"]
 
     lines = [
         f"Name: {name}",
@@ -790,7 +795,7 @@ def _replace_branch_mentions_with_numbers(text: str) -> str:
         ("sitra", r"@(?:Sitra(?:\s+Branch)?|فرع\s*سترة|سترة)"),
         ("arad", r"@(?:Arad(?:\s+Branch)?|فرع\s*عراد|عراد)"),
         ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|فرع\s*البسيتين|البسيتين)"),
-        ("saar", r"@(?:Saar(?:\s+Branch)?|فرع\s*سار|سار)"),
+        ("saar", r"@(?:Sa?ar(?:\s+Branch)?|فرع\s*سار|سار)"),
         ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري)"),
     ]
     for key, pat in aliases:
@@ -805,8 +810,30 @@ def _suggest_reply_for_chat(
     quick_replies: list[dict[str, Any]],
     api_key: str,
 ) -> dict[str, Any]:
-    """Use Gemini to read full thread context and recommend official Quick Replies (\\) + Order Link when relevant."""
+    """Use Gemini to read full thread context (+ live invoice page metadata) and recommend replies."""
     ctx_blob = _format_chat_context(ch, max_msgs=10)
+    inv_url = str(ch.get("latest_invoice_url") or "").strip()
+    inv_no = str(ch.get("latest_invoice_no") or "").strip()
+    inv_amt = ch.get("latest_invoice_amount")
+    inv_sent = str(ch.get("latest_invoice_sent_at") or "").strip()
+    inv_meta = fetch_invoice_metadata(inv_url) if inv_url else {}
+    if inv_no or inv_url:
+        parts = []
+        if inv_no:
+            parts.append(f"رقم الفاتورة: {inv_no}")
+        if inv_meta.get("branch"):
+            parts.append(f"الفرع: {inv_meta['branch']}")
+        if inv_meta.get("invoice_date") or inv_sent:
+            parts.append(f"التاريخ: {inv_meta.get('invoice_date') or inv_sent}")
+        if inv_meta.get("service_type"):
+            parts.append(f"نوع الخدمة: {inv_meta['service_type']}")
+        if inv_amt is not None:
+            parts.append(f"المبلغ: {float(inv_amt):.3f} BHD")
+        if inv_meta.get("items"):
+            parts.append(f"الأصناف: {inv_meta['items']}")
+        if inv_url:
+            parts.append(f"الرابط: {inv_url}")
+        ctx_blob = "[بيانات أحدث فاتورة في الشات: " + " | ".join(parts) + "]\n" + ctx_blob
     if not api_key:
         return {"summary": ctx_blob, "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
 
@@ -828,6 +855,7 @@ def _suggest_reply_for_chat(
         "- **قاعدة زيادة المبيعات**: أي عميل سأل عن **الأسعار** أو **العروض** (حتى لو البوت رد عليه بالأسعار/العروض وسكت بدون ما يطلب الرابط) ولم يُرسل له رابط الطلب (`#41`) بعد -> صنّفه `auto_quick_reply` واختر `qr_ids: [41]` (أو الأسعار/العروض + `41` إذا لم تُرسل له بعد) عشان نسهل عليه يطلب!\n"
         "- **قاعدة مشكلة رابط الطلب**: إذا أُرسل للعميل رابط الطلب أو سؤال 'قدرتوا تسووا الطلب ؟' وقال إن الرابط لا يعمل / فيه مشكلة / ما قدر يطلب / قال 'لا' -> صنّفه `auto_quick_reply` واختر `qr_ids: [42]` (`زودنا` — أو `43` للملابس، أو `8` للإنجليزي) لأخذ بيانات الطلب يدوياً!\n"
         "- **لا تصنّف `no_reply`** لعميل تصفح الأسعار أو العروض بدون ما يوصله رابط الطلب (`deliverymanagement.dilmun-erp.com/new-order`)!\n"
+        "- **قاعدة سؤال الجاهزية (Ready Check)**: إذا سأل العميل «هل الجوتي/الطلب جاهز؟ / متى يجهز؟ / ready?» وبيانات الفاتورة موجودة أعلاه (التاريخ + نوع الخدمة)، طبّق قاعدة الجاهزية فوراً واكتب الرد المقترح المختصر باللهجة البحرينية البيضاء في `custom_bahraini` (مثلاً: 'طلبكم جاهز للاستلام بإذن الله' أو 'يجهز اليوم الساعة 8:30 مساءً بإذن الله') — **لا تترك `custom_bahraini` فارغاً**! وإذا العميل مستعجل أو منزعج أن الطلب تأخر عن موعده، اكتب أيضاً رسالة تصعيد إنجليزية للفرع المذكور في الفاتورة في `group_escalation_en`.\n"
         "- فقط إذا لم يوجد أي Quick Reply أو رد معلّم مناسب، اترك `qr_ids` فاضية واكتب رد مختصر وراقٍ بلهجة بحرينية بيضاء (أو إنجليزي مختصر إذا كتب بالإنجليزي) في `custom_bahraini`.\n\n"
         f"{CS_PLAYBOOK_SUMMARY}\n\n"
         + (f"{learned_block}\n\n" if learned_block else "")
