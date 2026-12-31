@@ -1058,11 +1058,14 @@ class TelegramAPI:
         chat_id: str | int,
         text: str,
         reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
             "text": text,
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         if reply_markup:
             payload["reply_markup"] = reply_markup
         return self.call("sendMessage", payload)
@@ -1112,6 +1115,68 @@ class TelegramAPI:
 def get_gemini_api_key(cfg: dict[str, Any] | None = None) -> str:
     data = cfg if cfg is not None else load_config()
     return str(data.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def analyze_customer_media_with_gemini(
+    media_url: str,
+    media_type: str,
+    api_key: str,
+    mime_type: str = "",
+) -> str:
+    """Download an inbound WhatsApp voice/audio or video from Dilmun ERP S3 and analyze it with Gemini."""
+    if not media_url or not api_key:
+        return ""
+    mtype = str(media_type or "").lower()
+    if mtype not in ("audio", "voice", "video"):
+        return ""
+    try:
+        r = requests.get(media_url, timeout=25)
+        r.raise_for_status()
+        raw_bytes = r.content
+        if not raw_bytes or len(raw_bytes) > 10 * 1024 * 1024:
+            return ""
+        content_mime = str(r.headers.get("content-type") or mime_type or "").split(";")[0].strip()
+        if mtype in ("audio", "voice"):
+            clean_mime = content_mime if content_mime.startswith("audio/") else "audio/ogg"
+            transcript = transcribe_audio_with_gemini(raw_bytes, clean_mime, api_key)
+            return f'🎤 الفويس: "{transcript[:240]}"' if transcript else ""
+        # Video summary
+        clean_mime = content_mime if content_mime.startswith("video/") else "video/mp4"
+        b64_vid = base64.b64encode(raw_bytes).decode("utf-8")
+        prompt = "لخّص ما يظهر أو يُقال في هذا الفيديو المرسل من عميل إلى مغسلة 1991 Laundry بسطر واحد مختصر بالعربي فقط."
+        for mdl in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            resp = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                    "Api-Revision": "2026-05-20",
+                },
+                json={
+                    "model": mdl,
+                    "input": [
+                        {"type": "text", "text": prompt},
+                        {"type": "video", "data": b64_vid, "mime_type": clean_mime},
+                    ],
+                },
+                timeout=45,
+            )
+            try:
+                data = resp.json()
+            except ValueError:
+                data = {}
+            if resp.status_code < 400 and not data.get("error"):
+                texts: list[str] = []
+                for step in data.get("steps") or []:
+                    if step.get("type") == "model_output":
+                        for part in step.get("content") or []:
+                            if part.get("type") == "text" and part.get("text"):
+                                texts.append(part["text"].strip())
+                out = " ".join(texts).strip()
+                return f'🎥 الفيديو: "{out[:240]}"' if out else ""
+        return ""
+    except Exception:
+        return ""
 
 
 def analyze_customer_image_with_gemini(
@@ -2080,6 +2145,17 @@ def check_and_notify_new_inbox_messages(
         return
     quick_replies = _get_cached_quick_replies() if api_key else []
 
+    auto_read_lines: list[str] = []
+    auto_reply_lines: list[str] = []
+    needs_human_lines: list[str] = []
+
+    def _erp_phone_link(c_obj: dict[str, Any]) -> str:
+        ph_s = str(c_obj.get("phone") or "").strip()
+        cid_s = c_obj.get("conv_id")
+        if cid_s:
+            return f'<a href="https://whatsapp.dilmun-erp.com/inbox/{cid_s}">{ph_s}</a>'
+        return ph_s
+
     for ch in new_alerts[:8]:
         # Fast path 1: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
         ended_reason = _detect_conversation_ended_signal(ch)
@@ -2129,10 +2205,18 @@ def check_and_notify_new_inbox_messages(
                     api.send_message(target_uid, note_msg)
                 continue
 
-        # Fast path 3: Inbound image -> Gemini Vision BenefitPay Receipt & Invoice Match Check!
+        # Fast path 3: Inbound image/audio/video -> Gemini Vision & Audio/Video understanding!
         vision_note = ""
         latest_media_url = str(ch.get("latest_inbound_media_url") or "").strip()
-        if api_key and ch.get("latest_inbound_type") == "image" and latest_media_url:
+        latest_in_tp = str(ch.get("latest_inbound_type") or "").lower()
+        if api_key and latest_media_url and latest_in_tp in ("audio", "voice", "video"):
+            vision_note = analyze_customer_media_with_gemini(
+                latest_media_url,
+                latest_in_tp,
+                api_key,
+                mime_type=str(ch.get("latest_inbound_media_mime") or ""),
+            )
+        elif api_key and latest_in_tp == "image" and latest_media_url:
             inv_amt = ch.get("latest_invoice_amount")
             inv_no = str(ch.get("latest_invoice_no") or "")
             vres = analyze_customer_image_with_gemini(
