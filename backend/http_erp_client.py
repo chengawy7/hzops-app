@@ -768,7 +768,7 @@ def http_pull_inbox_actionable_chats(
             seen.add(c["id"])
             convs.append(c)
 
-    max_pages = 2 if mode == "unread" else (4 if sq else 3)
+    max_pages = 4 if mode == "unread" else (4 if sq else 3)
     if version:
         for pg in range(2, max_pages + 1):
             p = {"page": pg, "unread": 1} if mode == "unread" else {"page": pg}
@@ -816,7 +816,7 @@ def http_pull_inbox_actionable_chats(
                     continue
         if c["id"] not in selected_ids:
             selected_ids.append(c["id"])
-        if len(selected_ids) >= max(1, min(limit, 12)):
+        if len(selected_ids) >= max(1, min(limit, 30)):
             break
 
     if not selected_ids and mode == "needs_reply" and not sq:
