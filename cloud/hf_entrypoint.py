@@ -47,10 +47,27 @@ TRACKED_DATA_FILES = (
     "wa_messages.json",
     "learned_replies.json",
     "auto_reply_log.json",
+    "branch_phones.json",
 )
 
 _STOP_EVENT = threading.Event()
 _LAST_HASHES: dict[str, str] = {}
+_LAST_WA_AUTH_MANIFEST_HASH: str = ""
+_LAST_WA_AUTH_BACKUP_TS: float = 0.0
+
+
+def _wa_auth_manifest_hash(wa_auth_dir: Path) -> str:
+    h = hashlib.sha256()
+    for fp in sorted(wa_auth_dir.rglob("*")):
+        if fp.is_file():
+            try:
+                h.update(fp.relative_to(wa_auth_dir).as_posix().encode("utf-8"))
+                h.update(b"\0")
+                h.update(_file_sha256(fp).encode("ascii"))
+                h.update(b"\n")
+            except OSError:
+                continue
+    return h.hexdigest()
 
 
 def _file_sha256(path: Path) -> str:
@@ -173,15 +190,21 @@ def backup_changed_files_once() -> None:
                     rel = up.relative_to(DATA_DIR).as_posix()
                     candidates.append((up, rel))
 
+        global _LAST_WA_AUTH_MANIFEST_HASH, _LAST_WA_AUTH_BACKUP_TS
         wa_auth_dir = DATA_DIR / "wa_auth"
         if wa_auth_dir.exists() and any(wa_auth_dir.rglob("*")):
-            tar_p = DATA_DIR / "wa_auth.tar.gz"
-            try:
-                with tarfile.open(tar_p, "w:gz") as tf:
-                    tf.add(wa_auth_dir, arcname="wa_auth")
-                candidates.append((tar_p, "wa_auth.tar.gz"))
-            except Exception as exc:
-                print(f"[HF] wa_auth archive warning: {exc}")
+            now_ts = time.time()
+            cur_manifest = _wa_auth_manifest_hash(wa_auth_dir)
+            if cur_manifest != _LAST_WA_AUTH_MANIFEST_HASH and (now_ts - _LAST_WA_AUTH_BACKUP_TS >= 1800):
+                tar_p = DATA_DIR / "wa_auth.tar.gz"
+                try:
+                    with tarfile.open(tar_p, "w:gz") as tf:
+                        tf.add(wa_auth_dir, arcname="wa_auth")
+                    candidates.append((tar_p, "wa_auth.tar.gz"))
+                    _LAST_WA_AUTH_MANIFEST_HASH = cur_manifest
+                    _LAST_WA_AUTH_BACKUP_TS = now_ts
+                except Exception as exc:
+                    print(f"[HF] wa_auth archive warning: {exc}")
 
         changed: list[tuple[Path, str, str]] = []
         for local_p, remote_p in candidates:
@@ -228,6 +251,11 @@ def _backup_worker() -> None:
                     _LAST_HASHES[up.relative_to(DATA_DIR).as_posix()] = _file_sha256(up)
                 except OSError:
                     pass
+    global _LAST_WA_AUTH_MANIFEST_HASH, _LAST_WA_AUTH_BACKUP_TS
+    wa_auth_dir = DATA_DIR / "wa_auth"
+    if wa_auth_dir.exists() and any(wa_auth_dir.rglob("*")):
+        _LAST_WA_AUTH_MANIFEST_HASH = _wa_auth_manifest_hash(wa_auth_dir)
+        _LAST_WA_AUTH_BACKUP_TS = time.time()
     tar_p = DATA_DIR / "wa_auth.tar.gz"
     if tar_p.exists() and tar_p.is_file():
         try:
