@@ -2253,14 +2253,18 @@ def check_and_notify_new_inbox_messages(
                     api.send_message(target_uid, note_msg)
                 continue
 
-        # 3) Custom / non-Quick-Reply / complaints / special requests -> ALWAYS ask Hazem first (Mini History + New + Action)
+        # 3) Custom / non-Quick-Reply / complaints / special requests -> ALWAYS ask Hazem first (Mini History + New + Action + Direct ERP Link)
         seq_num = _assign_daily_seq_number(ch, summary_txt)
         hist_block, new_line = _build_mini_history_and_new(ch, max_history=4)
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
         act_line = str(action_txt or short_ctx).replace("\n", " ").strip()[:140]
         learn_ctx = f"{short_ctx} | {new_line}" if new_line else short_ctx
+        erp_link = f"https://whatsapp.dilmun-erp.com/inbox/{ch.get('conv_id')}" if ch.get("conv_id") else ""
 
-        alert_lines = [f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"]
+        header_line = f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"
+        alert_lines = [header_line]
+        if erp_link:
+            alert_lines.append(f"🔗 فتح الشات: {erp_link}")
         if hist_block:
             alert_lines.append(f"📜 قبلها:\n{hist_block}")
         alert_lines.append(f"💬 الجديد: {new_line}")
@@ -2565,7 +2569,10 @@ def summarize_unread_inbox(
         short_ctx = str(summary_txt or "").replace("\n", " ").strip()[:140]
         act_line = str((sug.get("action") if api_key else "") or short_ctx).replace("\n", " ").strip()[:140]
         learn_ctx = f"{short_ctx} | {new_line}" if new_line else short_ctx
+        erp_link = f"https://whatsapp.dilmun-erp.com/inbox/{ch.get('conv_id')}" if ch.get("conv_id") else ""
         lines_card = [f"📩 #{seq_num} | {ch['name']} ({ch['phone']})"]
+        if erp_link:
+            lines_card.append(f"🔗 فتح الشات: {erp_link}")
         if hist_block:
             lines_card.append(f"📜 قبلها:\n{hist_block}")
         lines_card.append(f"💬 الجديد: {new_line}")
