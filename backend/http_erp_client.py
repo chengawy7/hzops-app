@@ -647,6 +647,45 @@ def http_pull_daily_report_signals(
     }
 
 
+_INVOICE_META_CACHE: dict[str, dict[str, str]] = {}
+
+
+def fetch_invoice_metadata(invoice_url: str, timeout: int = 8) -> dict[str, str]:
+    """Fetch public 1991cleaning.com/invoice/<hash> HTML and extract branch, date, service_type, items."""
+    url = str(invoice_url or "").strip()
+    if not url or "1991cleaning.com/invoice/" not in url.lower():
+        return {}
+    if url in _INVOICE_META_CACHE:
+        return _INVOICE_META_CACHE[url]
+    meta: dict[str, str] = {"url": url, "branch": "", "invoice_date": "", "service_type": "", "items": ""}
+    try:
+        r = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code == 200 and r.text:
+            clean = re.sub(r"<[^>]+>", " ", r.text)
+            clean = clean.replace("&nbsp;", " ")
+            clean = re.sub(r"\s+", " ", clean).strip()
+            # Branch: e.g. "1991 laundry ( sitra)" or "1991 laundry (riffa)"
+            bm = re.search(r"1991\s*laundry\s*\(\s*([^)]+?)\s*\)", clean, re.I)
+            if bm:
+                meta["branch"] = bm.group(1).strip()
+            # Date: e.g. "Date 31/12/2026 08:45 AM"
+            dm = re.search(r"Date\s+(\d{1,2}/\d{1,2}/\d{4}(?:\s+\d{1,2}:\d{2}\s*(?:AM|PM))?)", clean, re.I)
+            if dm:
+                meta["invoice_date"] = dm.group(1).strip()
+            # Service Type: e.g. "Type Economy", "Type Normal", "Type Urgent", "Type Express", "Type Super Fast"
+            tm = re.search(r"Type\s+(Economy|Economic|Normal|Regular|Urgent|Express|Super\s*Fast|Fast)", clean, re.I)
+            if tm:
+                meta["service_type"] = tm.group(1).strip()
+            # Items line(s) between #1. and Qty:
+            im = re.search(r"(#1\..*?)(?:Qty:|Subtotal)", clean, re.I)
+            if im:
+                meta["items"] = im.group(1).strip()[:180]
+    except Exception:
+        pass
+    _INVOICE_META_CACHE[url] = meta
+    return meta
+
+
 def _extract_location_url(m: dict[str, Any]) -> str:
     """Extract a Google/Apple/Waze maps URL from a WhatsApp message (location pin or text link)."""
     if not isinstance(m, dict):
@@ -819,19 +858,27 @@ def http_pull_inbox_actionable_chats(
         latest_location_url = ""
         latest_invoice_no = ""
         latest_invoice_amount: float | None = None
+        latest_invoice_url = ""
+        latest_invoice_sent_at = ""
         for m in msgs:
             loc_url = _extract_location_url(m)
             if loc_url:
                 latest_location_url = loc_url
             m_dir = str(m.get("direction") or "").lower()
             m_body = str(m.get("body") or m.get("message") or "").strip()
-            if m_dir in ("out", "outbound", "outgoing", "sent") and ("رقم فاتورتك" in m_body or "Invoice Number" in m_body):
+            if m_dir in ("out", "outbound", "outgoing", "sent") and ("رقم فاتورتك" in m_body or "Invoice Number" in m_body or "1991cleaning.com/invoice/" in m_body):
                 m_inv = re.search(r"(?:رقم فاتورتك|Invoice Number)\s*[:：]\s*([A-Za-z0-9\-]+)", m_body, re.I)
                 m_amt = re.search(r"(?:المبلغ|Total Amount)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)", m_body, re.I)
+                m_url_inv = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", m_body, re.I)
+                if m_url_inv:
+                    latest_invoice_url = m_url_inv.group(1).strip()
+                    latest_invoice_sent_at = str(m.get("sent_at") or m.get("created_at") or "")[:19]
                 if m_inv and m_amt:
                     try:
                         latest_invoice_no = m_inv.group(1).strip()
                         latest_invoice_amount = float(m_amt.group(1))
+                        if not latest_invoice_sent_at:
+                            latest_invoice_sent_at = str(m.get("sent_at") or m.get("created_at") or "")[:19]
                     except ValueError:
                         pass
             if m_dir in ("in", "inbound", "incoming", "received"):
@@ -905,6 +952,8 @@ def http_pull_inbox_actionable_chats(
                 "latest_inbound_media_mime": latest_inbound_media_mime,
                 "latest_invoice_no": latest_invoice_no,
                 "latest_invoice_amount": latest_invoice_amount,
+                "latest_invoice_url": latest_invoice_url,
+                "latest_invoice_sent_at": latest_invoice_sent_at,
                 "recent_messages": recent_msgs,
                 "context_thread": context_thread,
             }
