@@ -2787,7 +2787,7 @@ def summarize_unread_inbox(
        followed by interactive approval cards + standalone Delivery / @BranchPhone cards for needs_human chats.
     """
     api.send_message(chat_id, "⚙️ جاري فحص كل الشاتات الـ Unread والمعلقة وتصنيفها الآن...")
-    unread_info = pull_inbox_actionable_chats(limit=25, filter_mode="unread", headless=True)
+    unread_info = pull_inbox_actionable_chats(limit=150, filter_mode="unread", headless=True)
     if not unread_info.get("connected"):
         api.send_message(
             chat_id,
@@ -2849,7 +2849,7 @@ def summarize_unread_inbox(
 
     quick_replies = _get_cached_quick_replies() if api_key else []
 
-    for ch in chats[:25]:
+    for ch in chats[:150]:
         nm_esc = html.escape(str(ch.get("name") or "عميل").strip())
         ph_lnk = _html_phone_link(ch)
         is_unread = int(ch.get("unread_count") or 0) > 0
