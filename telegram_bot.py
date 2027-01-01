@@ -806,7 +806,95 @@ def _replace_branch_mentions_with_numbers(text: str) -> str:
     return s
 
 
+_READY_Q_RE = re.compile(
+    r"(جاهز|جهز|يجهز|خلص|خلصت|ready|done\b|متى.*(ياخذ|يجي|يخلص)|وين.*(الطلب|الاوردر|الأوردر|الجوتي|الكوتشي)|للحين|لحد الحين|ما.*جهز)",
+    re.IGNORECASE,
+)
+
+
+def _fmt_ar_time(dt: datetime) -> str:
+    h = dt.hour % 12 or 12
+    suffix = "مساءً" if dt.hour >= 12 else "صباحاً"
+    return f"{h}:{dt.minute:02d} {suffix}"
+
+
+def _compute_ready_reply(ch: dict[str, Any], meta: dict[str, str]) -> dict[str, str] | None:
+    """Deterministic ready-check from the invoice date + service type (no LLM guessing).
+    Economy = 3 days (ready at 8:30 PM on day 3); Normal = 24h from invoice time; Fast/Urgent = 6h; Super Fast = 1h.
+    """
+    q = str(ch.get("latest_inbound_text") or "").strip()
+    if not q or q.startswith("[") or not _READY_Q_RE.search(q):
+        return None
+    raw_dt = str((meta or {}).get("invoice_date") or "").strip()
+    svc = str((meta or {}).get("service_type") or "").strip().lower()
+    inv_no = str(ch.get("latest_invoice_no") or "").strip()
+    if not raw_dt or not svc:
+        return {"reply": "", "note": "ما قدرت أحسب الجاهزية: تاريخ الفاتورة أو نوع الخدمة غير واضحين — تأكد من الفرع."}
+    dt: datetime | None = None
+    for fmt in ("%d/%m/%Y %I:%M %p", "%d/%m/%Y"):
+        try:
+            dt = datetime.strptime(raw_dt, fmt).replace(tzinfo=BH_TZ)
+            break
+        except ValueError:
+            continue
+    if dt is None:
+        return {"reply": "", "note": f"تاريخ الفاتورة ({raw_dt}) ما انقرأ صح."}
+    if "super" in svc:
+        ready_at = dt + timedelta(hours=1)
+        rule = "سوبر مستعجلة (ساعة)"
+    elif any(k in svc for k in ("fast", "urgent", "express")):
+        ready_at = dt + timedelta(hours=6)
+        rule = "مستعجلة (6 ساعات توصيل / ساعتان بالمحل)"
+    elif any(k in svc for k in ("normal", "regular")):
+        ready_at = dt + timedelta(hours=24)
+        rule = "عادية (24 ساعة)"
+    elif "econom" in svc:
+        d3 = dt.date() + timedelta(days=2)
+        ready_at = datetime(d3.year, d3.month, d3.day, 20, 30, tzinfo=BH_TZ)
+        rule = "اقتصادية (3 أيام، جاهز 8:30 م اليوم الثالث)"
+    else:
+        return {"reply": "", "note": f"نوع الخدمة ({svc}) ما أعرف مدته — تأكد من الفرع."}
+    now = datetime.now(BH_TZ)
+    if now >= ready_at:
+        reply = "طلبكم جاهز للاستلام بإذن الله 🙏"
+    elif ready_at.date() == now.date():
+        reply = f"يجهز اليوم الساعة {_fmt_ar_time(ready_at)} بإذن الله."
+    else:
+        reply = f"يجهز يوم {ready_at.strftime('%d/%m')} الساعة {_fmt_ar_time(ready_at)} بإذن الله."
+    note = f"حسبتها من الفاتورة {inv_no} بتاريخ {raw_dt} — خدمة {rule}"
+    return {"reply": reply, "note": note}
+
+
 def _suggest_reply_for_chat(
+    ch: dict[str, Any],
+    quick_replies: list[dict[str, Any]],
+    api_key: str,
+) -> dict[str, Any]:
+    """Wrapper: LLM suggestion + deterministic ready-time override (so 'is it ready?' always gets a computed reply)."""
+    try:
+        sug = _suggest_reply_for_chat_llm(ch, quick_replies, api_key)
+    except Exception:
+        sug = {"triage": "needs_human", "summary": _format_chat_context(ch, max_msgs=8), "action": "", "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
+    try:
+        inv_url = str(ch.get("latest_invoice_url") or "").strip()
+        meta = fetch_invoice_metadata(inv_url) if inv_url else {}
+        ready = _compute_ready_reply(ch, meta)
+    except Exception:
+        ready = None
+    if ready:
+        if ready.get("reply"):
+            sug["messages"] = [ready["reply"]]
+            sug["qr_labels"] = ["⏱️ رد جاهزية محسوب"]
+            sug["source"] = "custom"
+            sug["triage"] = "needs_human"
+            sug["action"] = ready["note"]
+        else:
+            sug["action"] = (str(sug.get("action") or "") + " | " + ready["note"]).strip(" |")
+            sug["triage"] = "needs_human"
+    return sug
+
+
+def _suggest_reply_for_chat_llm(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
     api_key: str,
