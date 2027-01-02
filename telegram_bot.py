@@ -769,13 +769,14 @@ def _get_cached_quick_replies(max_age_sec: int = 1800) -> list[dict[str, Any]]:
 BRANCH_PHONES_PATH = DATA_DIR / "branch_phones.json"
 
 DEFAULT_BRANCH_PHONES: dict[str, str] = {
-    "damistan": "97337619919",
-    "riffa": "97337147991",
-    "sitra": "97366901991",
-    "arad": "97337147992",
-    "busaiteen": "97337494991",
-    "saar": "97337451991",
-    "delivery": "97339333951",
+    "damistan": "1991 laundry Damistan",
+    "riffa": "Lauadry Riffa",
+    "sitra": "Sitra Laundry",
+    "arad": "1991 Laundy ARAD",
+    "busaiteen": "BUSAITEEN LAUNDRY",
+    "saar": "1991 Saar Branch",
+    "delivery": "Driver 1 - Mostafa",
+    "cx": "1991 CX",
 }
 
 
@@ -785,31 +786,32 @@ def _load_branch_phones() -> dict[str, str]:
     if isinstance(saved, dict):
         for k, v in saved.items():
             key = str(k or "").strip().lower()
-            digits = re.sub(r"\D+", "", str(v or ""))
-            if key and digits:
-                merged[key] = digits if digits.startswith("973") or len(digits) > 8 else f"973{digits}"
+            val = str(v or "").strip().lstrip("@")
+            if key and val:
+                merged[key] = val
     return merged
 
 
 def _replace_branch_mentions_with_numbers(text: str) -> str:
-    """Replace @BranchName / @Delivery placeholders with @<phone> for real WhatsApp mentions."""
+    """Replace @BranchName / @Delivery / @CX placeholders with exact saved WhatsApp contact names."""
     s = str(text or "").strip()
     if not s:
         return ""
     bmap = _load_branch_phones()
     aliases: list[tuple[str, str]] = [
-        ("damistan", r"@(?:Damistan(?:\s+Branch)?|فرع\s*دمستان|دمستان)"),
-        ("riffa", r"@(?:Riffa(?:\s+Branch)?|فرع\s*الرفاع|الرفاع)"),
-        ("sitra", r"@(?:Sitra(?:\s+Branch)?|فرع\s*سترة|سترة)"),
-        ("arad", r"@(?:Arad(?:\s+Branch)?|فرع\s*عراد|عراد)"),
-        ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|Al\s*Sayh(?:\s+Branch)?|فرع\s*البسيتين|البسيتين|الساية|ساية)"),
-        ("saar", r"@(?:Sa?ar(?:\s+Branch)?|فرع\s*سار|سار)"),
-        ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري)"),
+        ("damistan", r"@(?:Damistan(?:\s+Branch)?|فرع\s*دمستان|دمستان|97337619919)"),
+        ("riffa", r"@(?:Riffa(?:\s+Branch)?|فرع\s*الرفاع|الرفاع|97337147991)"),
+        ("sitra", r"@(?:Sitra(?:\s+Branch)?|فرع\s*سترة|سترة|97366901991)"),
+        ("arad", r"@(?:Arad(?:\s+Branch)?|فرع\s*عراد|عراد|97337147992)"),
+        ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|Al\s*Sayh(?:\s+Branch)?|فرع\s*البسيتين|البسيتين|الساية|ساية|97337494991)"),
+        ("saar", r"@(?:Sa?ar(?:\s+Branch)?|فرع\s*سار|سار|97337451991)"),
+        ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري|97339333951)"),
+        ("cx", r"@(?:1991\s*CX|CX|Customer\s*Service)"),
     ]
     for key, pat in aliases:
-        num = bmap.get(key, "")
-        if num:
-            s = re.sub(pat, f"@{num}", s, flags=re.IGNORECASE)
+        target = bmap.get(key, "")
+        if target:
+            s = re.sub(pat, f"@{target}", s, flags=re.IGNORECASE)
     return s
 
 
@@ -2435,7 +2437,7 @@ def run_ai_agent(
         "   - `💬 الجديد:` (الرسالة الجديدة من العميل + ملخص الفويس `🎤` أو الفيديو `🎥` إن وُجد)\n"
         "   - `🎯 الأكشن:` (الإجراء المطلوب أو الرد المقترح)\n"
         "   - **بطاقة التوصيل (Delivery Card)**: لو العميل أرسل بيانات الاستلام، أرسلها صافية للنسخ (شاملة `Location link` و`Branch` و`Invoice link` إن وُجدوا).\n"
-        "   - **رسالة التصعيد للفروع أو التوصيل (بالإنجليزي مع `@رقم_الفرع` الحقيقي)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة إنجليزية صافية وجاهزة للنسخ تبدأ بـ `@رقم_الفرع` (أرقام الفروع الرسمية للـ mention في واتساب: Damistan=`@97337619919`, Riffa=`@97337147991`, Sitra=`@97366901991`, Arad=`@97337147992`, Busaiteen=`@97337494991`, Saar=`@97337451991`, Delivery=`@97339333951`).\n"
+        "   - **رسالة التصعيد للفروع أو التوصيل (مع `@الاسم` المطابق لتليفون حازم)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة مختصرة وطبيعية تبدأ بـ `@الاسم` المطابق للمحفوظ في تليفون حازم: Damistan=`@1991 laundry Damistan`, Riffa=`@Lauadry Riffa`, Sitra=`@Sitra Laundry`, Arad=`@1991 Laundy ARAD`, Busaiteen/AL SAYH=`@BUSAITEEN LAUNDRY`, Saar/SAR=`@1991 Saar Branch`, Delivery=`@Driver 1 - Mostafa`, CX=`@1991 CX`.\n"
         "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
         f"{CS_PLAYBOOK_SUMMARY}\n"
         + (f"\n{learned_blob}\n" if learned_blob else "")
