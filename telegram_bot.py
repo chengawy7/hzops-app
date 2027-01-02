@@ -776,7 +776,6 @@ DEFAULT_BRANCH_PHONES: dict[str, str] = {
     "busaiteen": "BUSAITEEN LAUNDRY",
     "saar": "1991 Saar Branch",
     "delivery": "Driver 1 - Mostafa",
-    "cx": "1991 CX",
 }
 
 
@@ -806,12 +805,13 @@ def _replace_branch_mentions_with_numbers(text: str) -> str:
         ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|Al\s*Sayh(?:\s+Branch)?|فرع\s*البسيتين|البسيتين|الساية|ساية|97337494991)"),
         ("saar", r"@(?:Sa?ar(?:\s+Branch)?|فرع\s*سار|سار|97337451991)"),
         ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري|97339333951)"),
-        ("cx", r"@(?:1991\s*CX|CX|Customer\s*Service)"),
     ]
     for key, pat in aliases:
         target = bmap.get(key, "")
         if target:
             s = re.sub(pat, f"@{target}", s, flags=re.IGNORECASE)
+    # Never self-mention Hazem's own CX number
+    s = re.sub(r"@(?:1991\s*CX|CX|Customer\s*Service)\s*[-—:]?\s*", "", s, flags=re.IGNORECASE).strip()
     return s
 
 
@@ -2437,7 +2437,7 @@ def run_ai_agent(
         "   - `💬 الجديد:` (الرسالة الجديدة من العميل + ملخص الفويس `🎤` أو الفيديو `🎥` إن وُجد)\n"
         "   - `🎯 الأكشن:` (الإجراء المطلوب أو الرد المقترح)\n"
         "   - **بطاقة التوصيل (Delivery Card)**: لو العميل أرسل بيانات الاستلام، أرسلها صافية للنسخ (شاملة `Location link` و`Branch` و`Invoice link` إن وُجدوا).\n"
-        "   - **رسالة التصعيد للفروع أو التوصيل (مع `@الاسم` المطابق لتليفون حازم)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة مختصرة وطبيعية تبدأ بـ `@الاسم` المطابق للمحفوظ في تليفون حازم: Damistan=`@1991 laundry Damistan`, Riffa=`@Lauadry Riffa`, Sitra=`@Sitra Laundry`, Arad=`@1991 Laundy ARAD`, Busaiteen/AL SAYH=`@BUSAITEEN LAUNDRY`, Saar/SAR=`@1991 Saar Branch`, Delivery=`@Driver 1 - Mostafa`, CX=`@1991 CX`.\n"
+        "   - **رسالة التصعيد للفروع أو التوصيل (مع `@الاسم` المطابق لتليفون حازم)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة مختصرة وطبيعية تبدأ بـ `@الاسم` المطابق للمحفوظ في تليفون حازم: Damistan=`@1991 laundry Damistan`, Riffa=`@Lauadry Riffa`, Sitra=`@Sitra Laundry`, Arad=`@1991 Laundy ARAD`, Busaiteen/AL SAYH=`@BUSAITEEN LAUNDRY`, Saar/SAR=`@1991 Saar Branch`, Delivery=`@Driver 1 - Mostafa`. **ممنوع تماماً عمل منشن لـ `@1991 CX` (ده رقم حازم نفسه!).**\n"
         "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
         f"{CS_PLAYBOOK_SUMMARY}\n"
         + (f"\n{learned_blob}\n" if learned_blob else "")
