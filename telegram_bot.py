@@ -1184,12 +1184,12 @@ def _wa_draft_keyboard(draft_id: str, has_msg: bool = True, msg_count: int = 1) 
             {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft_id}"},
         ])
         rows.append([
-            {"text": "🤖 وجّه الـ AI (صياغة/ترجمة)", "callback_data": f"ai_wa_{draft_id}"},
+            {"text": "🤖 وجّه الـ AI (أوامر الشات)", "callback_data": f"ai_wa_{draft_id}"},
             {"text": "✍️ رد مخصص", "callback_data": f"custom_wa_{draft_id}"},
         ])
     else:
         rows.append([
-            {"text": "🤖 وجّه الـ AI (صياغة/ترجمة)", "callback_data": f"ai_wa_{draft_id}"},
+            {"text": "🤖 وجّه الـ AI (أوامر الشات)", "callback_data": f"ai_wa_{draft_id}"},
             {"text": "✍️ رد مخصص", "callback_data": f"custom_wa_{draft_id}"},
         ])
         rows.append([
@@ -4051,10 +4051,13 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         api.answer_callback(cq_id, "وجّه الـ AI الآن")
         api.send_message(
             chat_id,
-            f"🤖 {actor_label} — قولي توجيهك للـ AI بخصوص **{draft['customer_name']}** ({draft['phone']}) (كتابة أو فويس):\n"
-            "• مثال: `ترجم للإنجليزي: الجوتي جاهز بكره الساعة 8:30 مساءً`\n"
-            "• مثال: `رد عليه بلهجة بحرينية لطيفة واعتذر له عن التأخير`\n"
-            "هصيغ الرد وأعرضه عليك بأزرار الموافقة قبل الإرسال (أرسل `إلغاء` لو تراجعت).",
+            f"🤖 {actor_label} — وضع الـ AI مفتوح الآن لمحادثة **{draft['customer_name']}** ({draft['phone']}):\n"
+            "اكتب أو سجّل فويس بأي أمر تحتاجه في الشات ده، مثل:\n"
+            "• `ابعت لي الرصيد / الفاتورة`\n"
+            "• `ابعت لي العنوان واللوكيشن`\n"
+            "• `ترجم كلامي للإنجليزي ورد عليه بكذا`\n"
+            "• `شوف لي السواق وحالة الطلب` أو `جهز رسالة للفرع`\n"
+            "ولو في حاجة ما أقدرش أعملها هقولك بصراحة (أرسل `إلغاء` للخروج).",
         )
         return
 
@@ -4681,21 +4684,30 @@ def run_bot_loop() -> None:
                             api.send_message(chat_id, "↩️ تم إلغاء وضع توجيه الـ AI.")
                             continue
                         cdraft = wa_store.get("drafts", {}).get(pending_ai_id)
-                        if cdraft and cdraft.get("status") == "pending":
-                            rewritten = _ai_rewrite_customer_reply(cdraft, instr_txt, get_gemini_api_key(cfg))
-                            cdraft["messages"] = [rewritten]
-                            cdraft["message"] = rewritten
-                            cdraft["is_custom_taught"] = True
-                            cdraft["taught_by"] = sender_label
+                        if cdraft:
                             _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
-                            api.send_message(
-                                chat_id,
-                                f"🤖 **مسودة الـ AI المقترحة (قبل الإرسال):**\n"
-                                f"• العميل: {cdraft['customer_name']} ({cdraft['phone']})\n"
-                                f"• النص:\n{rewritten}\n\n"
-                                "موافق أبعته للعميل؟",
-                                reply_markup=_wa_draft_keyboard(cdraft["draft_id"], has_msg=True, msg_count=1),
+                            gkey = get_gemini_api_key(cfg)
+                            if not gkey:
+                                api.send_message(chat_id, "⚠️ محتاج Gemini API Key لتشغيل وضع الـ AI.")
+                                continue
+                            scoped_prompt = (
+                                f"[توجيه مباشر من {sender_label} بخصوص محادثة عميل محددة]\n"
+                                f"• conv_id: {cdraft.get('conv_id')} | العميل: {cdraft.get('customer_name')} | الهاتف: {cdraft.get('phone')}\n"
+                                f"• ملخص السياق: {cdraft.get('context_summary', '')}\n"
+                                f"• المسودة الحالية: {cdraft.get('message', '')}\n"
+                                f"• أمر {sender_label}: {instr_txt}\n\n"
+                                "نفّذ المطلوب باستخدام أدواتك مباشرة:\n"
+                                "- لو طلب الرصيد/الفاتورة/العنوان/اللوكيشن/تفاصيل من الشات: استدعِ `get_inbox_messages` بـ search=conv_id أو رقم الهاتف واستخرج المطلوب وأرسله له بوضوح.\n"
+                                "- لو طلب صياغة أو ترجمة رد للعميل: استدعِ `draft_whatsapp_reply` ليظهر له الرد بأزرار الموافقة قبل الإرسال.\n"
+                                "- لو طلب متابعة سواق/توصيل: استدعِ `lookup_delivery_driver`.\n"
+                                "- لو طلب شيء خارج صلاحياتك أو غير ممكن بأدواتك: أخبره بوضوح وصراحة أنك لا تستطيع تنفيذه والسبب."
                             )
+                            try:
+                                reply_txt, reply_markup = run_ai_agent(api, chat_id, scoped_prompt, gkey, photo_rel=photo_rel)
+                                api.send_message(chat_id, reply_txt, reply_markup=reply_markup, disable_web_page_preview=True)
+                                mirror_to_team(api, cfg, chat_id, sender_label, reply_txt, reply_markup=reply_markup, disable_web_page_preview=True)
+                            except Exception as exc:
+                                api.send_message(chat_id, f"⚠️ تعذّر تنفيذ أمر الـ AI: {exc}")
                             continue
                         _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
 
