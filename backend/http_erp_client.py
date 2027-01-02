@@ -933,13 +933,15 @@ def http_pull_inbox_actionable_chats(
         win = conv.get("window")
         window_open = bool(win.get("open", True)) if isinstance(win, dict) else bool(win if win is not None else True)
         full_ph = str(conv.get("phone") or "").strip()
+        cid_int = conv.get("id")
+        true_unread = max(int(conv.get("unread_count") or 0), int(orig_unread_map.get(cid_int, 0)))
         chats_out.append(
             {
-                "conv_id": conv.get("id"),
+                "conv_id": cid_int,
                 "name": str(conv.get("name") or "عميل").strip(),
                 "phone": normalize_bh_phone(full_ph) or full_ph,
                 "full_phone": full_ph,
-                "unread_count": int(conv.get("unread_count") or 0),
+                "unread_count": true_unread,
                 "mode": "AGENT" if int(conv.get("handover") or 0) == 1 else "BOT",
                 "want_to_talk": bool(conv.get("want_to_talk")),
                 "window_open": window_open,
