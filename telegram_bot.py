@@ -1224,6 +1224,40 @@ def _save_group_draft(
     return entry
 
 
+def _clear_awaiting_modes(chat_id: str | int, from_user_id: str | int = "") -> None:
+    """Clear any active awaiting_edit / awaiting_ai_wa / awaiting_custom_wa pointers for this chat & user
+    so button switches, anonymous group admins, and slash commands never collide."""
+    cid_s = str(chat_id)
+    wkey = f"{cid_s}:{from_user_id}" if str(from_user_id or "").strip() else ""
+    keys_to_clear = {cid_s}
+    if wkey:
+        keys_to_clear.add(wkey)
+
+    gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
+    g_await = gstore.get("awaiting_edit") or {}
+    g_dirty = False
+    for k in list(g_await.keys()):
+        if k in keys_to_clear or k.startswith(f"{cid_s}:"):
+            g_await.pop(k, None)
+            g_dirty = True
+    if g_dirty:
+        _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+
+    wstore = _load_json_store(
+        PENDING_WA_DRAFTS_PATH,
+        {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}},
+    )
+    w_dirty = False
+    for map_name in ("awaiting_custom_wa", "awaiting_ai_wa"):
+        amap = wstore.get(map_name) or {}
+        for k in list(amap.keys()):
+            if k in keys_to_clear or k.startswith(f"{cid_s}:"):
+                amap.pop(k, None)
+                w_dirty = True
+    if w_dirty:
+        _save_json_store(PENDING_WA_DRAFTS_PATH, wstore)
+
+
 def _group_edit_markup(gd_id: str) -> dict[str, Any]:
     return {
         "inline_keyboard": [
@@ -2287,10 +2321,10 @@ def _execute_agent_tool(
             context_summary=str((seq_hit or {}).get("summary") or "").strip(),
         )
         # Mark as custom-taught so approving it automatically trains learned_replies.json
-        drafts_all = _load_json_store(WA_DRAFTS_PATH, {})
-        if draft["draft_id"] in drafts_all:
-            drafts_all[draft["draft_id"]]["is_custom_taught"] = True
-            _save_json_store(WA_DRAFTS_PATH, drafts_all)
+        wa_store_all = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}})
+        if draft["draft_id"] in (wa_store_all.get("drafts") or {}):
+            wa_store_all["drafts"][draft["draft_id"]]["is_custom_taught"] = True
+            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store_all)
         draft["is_custom_taught"] = True
         return {
             "ok": True,
@@ -2371,17 +2405,7 @@ def _execute_agent_tool(
                 "title": chosen.get("title"),
             },
             "draft": draft,
-            "_reply_markup": {
-                "inline_keyboard": [
-                    [
-                        {"text": "✅ موافق — ابعت الـ Quick Reply", "callback_data": f"send_wa_{draft['draft_id']}"},
-                        {"text": "❌ إلغاء المسودة", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ],
-                    [
-                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
-                    ],
-                ]
-            },
+            "_reply_markup": _wa_draft_keyboard(draft["draft_id"], has_msg=True, msg_count=1),
         }
 
     if tool == "lookup_delivery_driver":
@@ -4024,8 +4048,11 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         if not gd:
             api.answer_callback(cq_id, "الاقتراح ده منتهي.")
             return
+        _clear_awaiting_modes(chat_id, from_user_id)
+        gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
         wait_key = f"{chat_id}:{from_user_id}"
         gstore.setdefault("awaiting_edit", {})[wait_key] = gd_id
+        gstore["awaiting_edit"][str(chat_id)] = gd_id
         _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
         api.answer_callback(cq_id, "اكتب أو سجّل تعديلك الآن")
         g_lbl = _GROUP_TARGET_LABELS.get(gd.get("group_target", ""), "الجروب")
@@ -4044,9 +4071,11 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         if not draft or draft.get("status") != "pending":
             api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
             return
+        _clear_awaiting_modes(chat_id, from_user_id)
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
         wait_key = f"{chat_id}:{from_user_id}"
         store.setdefault("awaiting_ai_wa", {})[wait_key] = draft_id
-        (store.get("awaiting_custom_wa") or {}).pop(wait_key, None)
+        store["awaiting_ai_wa"][str(chat_id)] = draft_id
         _save_json_store(PENDING_WA_DRAFTS_PATH, store)
         api.answer_callback(cq_id, "وجّه الـ AI الآن")
         api.send_message(
@@ -4068,8 +4097,11 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
         if not draft or draft.get("status") != "pending":
             api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
             return
+        _clear_awaiting_modes(chat_id, from_user_id)
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
         wait_key = f"{chat_id}:{from_user_id}"
         store.setdefault("awaiting_custom_wa", {})[wait_key] = draft_id
+        store["awaiting_custom_wa"][str(chat_id)] = draft_id
         _save_json_store(PENDING_WA_DRAFTS_PATH, store)
         api.answer_callback(cq_id, "اكتب ردك المخصص الآن")
         api.send_message(
@@ -4082,15 +4114,16 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
 
     if data.startswith("send_wa_") or data.startswith("cancel_wa_"):
         draft_id = data.split("_", 2)[-1].strip()
-        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
         draft = store.get("drafts", {}).get(draft_id)
         if not draft or draft.get("status") != "pending":
             api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
             return
-        # Clean any awaiting_custom_wa pointer for this draft_id
-        await_map = store.get("awaiting_custom_wa") or {}
-        for k_rm in [k for k, v in list(await_map.items()) if v == draft_id]:
-            await_map.pop(k_rm, None)
+        # Clean any awaiting_custom_wa / awaiting_ai_wa pointer for this draft_id
+        for map_name in ("awaiting_custom_wa", "awaiting_ai_wa"):
+            await_map = store.get(map_name) or {}
+            for k_rm in [k for k, v in list(await_map.items()) if v == draft_id]:
+                await_map.pop(k_rm, None)
         if data.startswith("cancel_wa_"):
             draft["status"] = "cancelled"
             if store.get("active_by_chat", {}).get(str(chat_id)) == draft_id:
@@ -4631,7 +4664,7 @@ def run_bot_loop() -> None:
                 if (
                     chat_type == "private"
                     and text.strip()
-                    and not text.strip().lower().startswith(("/start", "/help", "/users", "/remove", "/setgroup", "/unsetgroup", "/work", "/run", "/check", "/inbox", "/autoreplies", "/eod"))
+                    and not text.strip().lower().startswith(("/start", "/help", "/users", "/remove", "/setgroup", "/unsetgroup", "/work", "/run", "/check", "/inbox", "/autoreplies", "/eod", "/ai"))
                 ):
                     for uid in sorted(get_allowed_chat_ids(cfg)):
                         if uid != chat_id:
@@ -4639,18 +4672,21 @@ def run_bot_loop() -> None:
                                 api.send_message(uid, f"💬 [{sender_label} للبوت]: {text.strip()}")
                             except Exception:
                                 pass
+                # If user sent a slash command (e.g. /work, /status, /ai), auto-exit any awaiting edit/custom/AI prompt
+                if text.strip().startswith("/"):
+                    _clear_awaiting_modes(chat_id, from_user_id)
+
                 # Intercept edited group message when user clicked "✏️ تعديل الاقتراح (وتعليم البوت)"
-                if text.strip():
+                if text.strip() and not text.strip().startswith("/"):
                     gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
                     g_await = gstore.get("awaiting_edit") or {}
                     g_wait_key = f"{chat_id}:{from_user_id}"
                     g_pending_id = g_await.get(g_wait_key) or g_await.get(str(chat_id))
-                    g_matched = g_wait_key if g_wait_key in g_await else (str(chat_id) if str(chat_id) in g_await else None)
-                    if g_pending_id and g_matched:
+                    if g_pending_id:
                         new_grp_txt = text.strip()
-                        g_await.pop(g_matched, None)
+                        _clear_awaiting_modes(chat_id, from_user_id)
+                        gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
                         if new_grp_txt.lower() in ("إلغاء", "الغاء", "cancel"):
-                            _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
                             api.send_message(chat_id, "↩️ تم إلغاء تعديل رسالة الجروب.")
                             continue
                         gd = gstore.get("drafts", {}).get(g_pending_id)
@@ -4667,25 +4703,22 @@ def run_bot_loop() -> None:
                             api.send_message(chat_id, f"🧠 تم الحفظ! البوت تعلّم أسلوبك لـ **{g_lbl}**:")
                             api.send_message(chat_id, new_grp_txt, reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
                             continue
-                        _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
 
-                # Intercept AI-guided reply instruction when user clicked "🤖 وجّه الـ AI (صياغة/ترجمة)"
-                if text.strip():
+                # Intercept AI-guided reply instruction when user clicked "🤖 وجّه الـ AI (أوامر الشات)"
+                if text.strip() and not text.strip().startswith("/"):
                     wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
                     ai_await_map = wa_store.get("awaiting_ai_wa") or {}
                     wait_key = f"{chat_id}:{from_user_id}"
                     pending_ai_id = ai_await_map.get(wait_key) or ai_await_map.get(str(chat_id))
-                    ai_matched_key = wait_key if wait_key in ai_await_map else (str(chat_id) if str(chat_id) in ai_await_map else None)
-                    if pending_ai_id and ai_matched_key:
+                    if pending_ai_id:
                         instr_txt = text.strip()
-                        ai_await_map.pop(ai_matched_key, None)
+                        _clear_awaiting_modes(chat_id, from_user_id)
                         if instr_txt.lower() in ("إلغاء", "الغاء", "cancel"):
-                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
                             api.send_message(chat_id, "↩️ تم إلغاء وضع توجيه الـ AI.")
                             continue
+                        wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
                         cdraft = wa_store.get("drafts", {}).get(pending_ai_id)
                         if cdraft:
-                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
                             gkey = get_gemini_api_key(cfg)
                             if not gkey:
                                 api.send_message(chat_id, "⚠️ محتاج Gemini API Key لتشغيل وضع الـ AI.")
@@ -4709,22 +4742,20 @@ def run_bot_loop() -> None:
                             except Exception as exc:
                                 api.send_message(chat_id, f"⚠️ تعذّر تنفيذ أمر الـ AI: {exc}")
                             continue
-                        _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
 
                 # Intercept custom reply when THIS user clicked "✍️ رد مخصص (وتعليم البوت)"
-                if text.strip():
+                if text.strip() and not text.strip().startswith("/"):
                     wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
                     await_map = wa_store.get("awaiting_custom_wa") or {}
                     wait_key = f"{chat_id}:{from_user_id}"
                     pending_custom_id = await_map.get(wait_key) or await_map.get(str(chat_id))
-                    matched_key = wait_key if wait_key in await_map else (str(chat_id) if str(chat_id) in await_map else None)
-                    if pending_custom_id and matched_key:
+                    if pending_custom_id:
                         custom_txt = text.strip()
-                        await_map.pop(matched_key, None)
+                        _clear_awaiting_modes(chat_id, from_user_id)
                         if custom_txt.lower() in ("إلغاء", "الغاء", "cancel"):
-                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
                             api.send_message(chat_id, "↩️ تم إلغاء وضع الرد المخصص.")
                             continue
+                        wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
                         cdraft = wa_store.get("drafts", {}).get(pending_custom_id)
                         if cdraft and cdraft.get("status") == "pending":
                             cdraft["messages"] = [custom_txt]
@@ -4738,20 +4769,9 @@ def run_bot_loop() -> None:
                                 f"• العميل: {cdraft['customer_name']} ({cdraft['phone']})\n"
                                 f"• النص:\n{custom_txt}\n\n"
                                 "*(عند الضغط على موافق، سيُرسل للعميل ويُحفظ تلقائياً في ذاكرة البوت 🧠 للحالات المشابهة)*",
-                                reply_markup={
-                                    "inline_keyboard": [
-                                        [
-                                            {"text": "✅ موافق — ابعت وتعلّم الرد", "callback_data": f"send_wa_{cdraft['draft_id']}"},
-                                            {"text": "❌ إلغاء", "callback_data": f"cancel_wa_{cdraft['draft_id']}"},
-                                        ],
-                                        [
-                                            {"text": "✍️ تعديل الرد المخصص", "callback_data": f"custom_wa_{cdraft['draft_id']}"},
-                                        ],
-                                    ]
-                                },
+                                reply_markup=_wa_draft_keyboard(cdraft["draft_id"], has_msg=True, msg_count=1),
                             )
                             continue
-                        _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
 
                 _append_history("team_shared", "user", f"[{sender_label}]: {text.strip()}")
                 handle_text_message(api, chat_id, text, photo_rel=photo_rel, sender_label=sender_label, cfg=cfg)
