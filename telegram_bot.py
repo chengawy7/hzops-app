@@ -795,7 +795,7 @@ def _replace_branch_mentions_with_numbers(text: str) -> str:
         ("riffa", r"@(?:Riffa(?:\s+Branch)?|فرع\s*الرفاع|الرفاع)"),
         ("sitra", r"@(?:Sitra(?:\s+Branch)?|فرع\s*سترة|سترة)"),
         ("arad", r"@(?:Arad(?:\s+Branch)?|فرع\s*عراد|عراد)"),
-        ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|فرع\s*البسيتين|البسيتين)"),
+        ("busaiteen", r"@(?:Busaiteen(?:\s+Branch)?|Al\s*Sayh(?:\s+Branch)?|فرع\s*البسيتين|البسيتين|الساية|ساية)"),
         ("saar", r"@(?:Sa?ar(?:\s+Branch)?|فرع\s*سار|سار)"),
         ("delivery", r"@(?:Delivery(?:\s+Team)?|التوصيل|الدليفري)"),
     ]
