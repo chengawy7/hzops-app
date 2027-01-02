@@ -42,6 +42,7 @@ TRACKED_DATA_FILES = (
     "erp_sync_status.json",
     "telegram_inbox_state.json",
     "pending_wa_drafts.json",
+    "pending_group_drafts.json",
     "pending_campaigns.json",
     "telegram_config.json",
     "wa_messages.json",
