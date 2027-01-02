@@ -811,6 +811,35 @@ _READY_Q_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ALREADY_PAID_RE = re.compile(
+    r"(دفع(?:ت|ته|تة|نا|ناه)?(?:\s+(?:أمس|امس|اليوم|البارحة|البارحه|خلاص|الحين|لك|لكم|عليه))?|حول(?:ت|ته|تة|نا)|تم\s*الدفع|سددت|already\s*paid|\bpaid\b)",
+    re.IGNORECASE,
+)
+_PAYMENT_COMPLAINT_EXCLUDE_RE = re.compile(
+    r"(ما\s*دفعت|مب\s*دافع|رجع|ترجيع|استرجاع|باقي|فرق|غلط|خطأ|خرب|تلف|تعويض|مشكلة|مشكله|وين|متى|تأخر|refund|wrong|problem|issue|return)",
+    re.IGNORECASE,
+)
+
+
+def _detect_already_paid_thanks(ch: dict[str, Any], quick_replies: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Deterministic rule: if customer states they paid (e.g. 'دفعته امس' / 'دفعنا أمس'), reply QR #22 'عليكم بالعافية، الله يغنيكم'."""
+    q = str(ch.get("latest_inbound_text") or "").strip()
+    if not q or q.startswith("["):
+        return None
+    if not _ALREADY_PAID_RE.search(q) or _PAYMENT_COMPLAINT_EXCLUDE_RE.search(q):
+        return None
+    q22 = next((qr for qr in (quick_replies or []) if str(qr.get("id")) == "22"), None)
+    body = str((q22 or {}).get("body") or "عليكم بالعافية 🌹\nالله يغنيكم").strip()
+    return {
+        "triage": "auto_quick_reply",
+        "summary": "العميل أبلغ أنه دفع الفاتورة.",
+        "action": "إرسال شكر الدفع (عليكم بالعافية، الله يغنيكم).",
+        "messages": [body],
+        "qr_labels": ["QR #22 (عليكم بالعافية، الله يغنيكم)"],
+        "source": "quick_reply",
+        "group_escalation_en": "",
+    }
+
 
 def _fmt_ar_time(dt: datetime) -> str:
     h = dt.hour % 12 or 12
@@ -870,7 +899,10 @@ def _suggest_reply_for_chat(
     quick_replies: list[dict[str, Any]],
     api_key: str,
 ) -> dict[str, Any]:
-    """Wrapper: LLM suggestion + deterministic ready-time override (so 'is it ready?' always gets a computed reply)."""
+    """Wrapper: deterministic already-paid thanks + LLM suggestion + deterministic ready-time override."""
+    paid_hit = _detect_already_paid_thanks(ch, quick_replies)
+    if paid_hit:
+        return paid_hit
     try:
         sug = _suggest_reply_for_chat_llm(ch, quick_replies, api_key)
     except Exception:
