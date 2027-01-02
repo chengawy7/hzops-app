@@ -396,6 +396,7 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
             pref_time = tm2.group(1).strip()
 
     all_joined = "\n".join(str(m.get("text") or "") for m in (ch.get("recent_messages") or []))
+    is_carpet = bool(re.search(r"(سجاد|زولي[ةه]|موكيت|carpet|rug)", all_joined, re.IGNORECASE))
     inv_link_m = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", all_joined, re.IGNORECASE)
     inv_link = inv_link_m.group(1).strip() if inv_link_m else str(ch.get("latest_invoice_url") or "").strip()
     branch_name = ""
@@ -407,7 +408,10 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         if imeta.get("branch"):
             branch_name = imeta["branch"]
 
-    lines = [
+    lines: list[str] = []
+    if is_carpet:
+        lines.append("Carpet order")
+    lines.extend([
         f"Name: {name}",
         f"Phone number: {phone}",
         f"House: {house}",
@@ -417,7 +421,7 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         f"Location link: {loc}",
         f"Service: {service}",
         f"Preferred time for pick up: {pref_time}",
-    ]
+    ])
     if branch_name:
         lines.append(f"Branch: {branch_name}")
     if inv_link:
@@ -947,18 +951,77 @@ def _detect_delivery_charge_reply(ch: dict[str, Any], quick_replies: list[dict[s
     }
 
 
+_CARPET_INQUIRY_RE = re.compile(
+    r"(سجاد[ةه]?|زولي[ةه]|موكيت|carpets?|rugs?)",
+    re.IGNORECASE,
+)
+_CARPET_EXCLUDE_RE = re.compile(
+    r"(تلف|خرب|اخترب|بقعة|بقع|مب نظيف|ما تنظف|تأخر|تاخر|شكوى|تعويض|damage|stain|not clean|dirty|delay|late|complaint|refund)",
+    re.IGNORECASE,
+)
+
+
+def _detect_carpet_inquiry_reply(ch: dict[str, Any], quick_replies: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Deterministic auto-reply for carpet inquiries:
+    - Price: 1 BD/sqm (8 BD handmade), duration: 3-5 days, FREE delivery (no minimum).
+    - NO order link! Send manual order form (QR #42 AR / QR #8 EN) directly.
+    """
+    q = str(ch.get("latest_inbound_text") or "").strip()
+    if not q or q.startswith("["):
+        return None
+    if not _CARPET_INQUIRY_RE.search(q) or _CARPET_EXCLUDE_RE.search(q):
+        return None
+    # If customer already filled the pickup form, do NOT send the form again
+    if ("name:" in q.lower() or "الاسم" in q) and ("house" in q.lower() or "road" in q.lower() or "منزل" in q):
+        return None
+    is_ar = bool(re.search(r"[\u0600-\u06FF]", q))
+    q_by_id = {str(qr.get("id")): qr for qr in (quick_replies or [])}
+    if is_ar:
+        details_msg = (
+            "نعم، عندنا خدمة غسيل السجاد 🧺\n"
+            "• السعر: دينار واحد للمتر المربع (8 دينار للسجاد اليدوي).\n"
+            "• مدة الخدمة: من 3 إلى 5 أيام.\n"
+            "• الاستلام والتوصيل: مجاني (بدون حد أدنى)."
+        )
+        form_qr = q_by_id.get("42")
+        form_msg = str((form_qr or {}).get("body") or "زودونا بـ:\nالاسم:\nرقم التلفون:\nالمنزل:\nالطريق:\nالمجمع:\nالمنطقة:\nاللوكيشن:\nالوقت المناسب للاستلام:").strip()
+        form_lbl = "QR #42 (زودنا)"
+    else:
+        details_msg = (
+            "Yes, we offer carpet cleaning! 🧺\n"
+            "• Price: 1 BD per square meter (8 BD for handmade carpets).\n"
+            "• Duration: 3 to 5 days.\n"
+            "• Pickup & Delivery: Free delivery (no minimum order)."
+        )
+        form_qr = q_by_id.get("8")
+        form_msg = str((form_qr or {}).get("body") or "Please share:\nName:\nPhone number:\nHouse:\nRoad:\nBlock:\nArea:\nLocation link:\nPreferred time for pick up:").strip()
+        form_lbl = "QR #8 (Customer Info)"
+    return {
+        "triage": "auto_quick_reply",
+        "summary": "العميل يستفسر عن غسيل السجاد (بدون رابط — نموذج بيانات يدوي).",
+        "action": f"إرسال تفاصيل السجاد (3-5 أيام، توصيل مجاني) + {form_lbl} بدون رابط الطلب.",
+        "messages": [details_msg, form_msg],
+        "qr_labels": ["Carpet Details (3-5d Free Delivery)", form_lbl],
+        "source": "quick_reply",
+        "group_escalation_en": "",
+    }
+
+
 def _suggest_reply_for_chat(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
     api_key: str,
 ) -> dict[str, Any]:
-    """Wrapper: deterministic already-paid thanks + delivery charge + LLM suggestion + deterministic ready-time override."""
+    """Wrapper: deterministic already-paid thanks + delivery charge + carpet inquiry + LLM + ready-time override."""
     paid_hit = _detect_already_paid_thanks(ch, quick_replies)
     if paid_hit:
         return paid_hit
     deliv_hit = _detect_delivery_charge_reply(ch, quick_replies)
     if deliv_hit:
         return deliv_hit
+    carpet_hit = _detect_carpet_inquiry_reply(ch, quick_replies)
+    if carpet_hit:
+        return carpet_hit
     try:
         sug = _suggest_reply_for_chat_llm(ch, quick_replies, api_key)
     except Exception:
