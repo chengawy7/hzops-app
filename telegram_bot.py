@@ -43,8 +43,11 @@ from backend.http_erp_client import (
 from backend.cs_knowledge import (
     CS_PLAYBOOK_SUMMARY,
     delete_learned_reply,
+    format_learned_group_messages_prompt,
     format_learned_replies_prompt,
+    load_learned_group_messages,
     load_learned_replies,
+    record_learned_group_message,
     record_learned_reply,
 )
 from backend.db import (
@@ -1045,6 +1048,50 @@ def _suggest_reply_for_chat(
     return sug
 
 
+PENDING_GROUP_DRAFTS_PATH = DATA_DIR / "pending_group_drafts.json"
+
+_GROUP_TARGET_LABELS: dict[str, str] = {
+    "complaints": "جروب الشكاوى",
+    "customer_service": "جروب الكاستمر سيرفيس للمتابعة",
+    "delivery": "جروب الدليفري",
+    "branch": "جروب الفرع",
+}
+
+
+def _save_group_draft(
+    tg_chat_id: str | int,
+    group_target: str,
+    message_text: str,
+    context_summary: str = "",
+    phone: str = "",
+) -> dict[str, Any]:
+    store = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
+    gd_id = uuid.uuid4().hex[:8]
+    entry = {
+        "draft_id": gd_id,
+        "tg_chat_id": str(tg_chat_id),
+        "group_target": str(group_target or "customer_service").strip().lower(),
+        "message": str(message_text or "").strip(),
+        "context_summary": str(context_summary or "").strip()[:260],
+        "phone": str(phone or "").strip(),
+        "created_at": datetime.now(BH_TZ).strftime("%Y-%m-%d %H:%M"),
+    }
+    store.setdefault("drafts", {})[gd_id] = entry
+    if len(store["drafts"]) > 80:
+        keys = list(store["drafts"].keys())[-80:]
+        store["drafts"] = {k: store["drafts"][k] for k in keys}
+    _save_json_store(PENDING_GROUP_DRAFTS_PATH, store)
+    return entry
+
+
+def _group_edit_markup(gd_id: str) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [{"text": "✏️ تعديل الاقتراح (وتعليم البوت)", "callback_data": f"edit_grp_{gd_id}"}]
+        ]
+    }
+
+
 def _suggest_reply_for_chat_llm(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
@@ -1082,6 +1129,7 @@ def _suggest_reply_for_chat_llm(
         for q in quick_replies[:80]
     )
     learned_block = format_learned_replies_prompt(max_items=20)
+    learned_grp_block = format_learned_group_messages_prompt(max_items=10)
     now_bh_str = datetime.now(BH_TZ).strftime("%Y-%m-%d %H:%M")
     prompt = (
         "أنت مساعد خدمة عملاء ذكي لـ 1991 Laundry في البحرين.\n"
@@ -1099,15 +1147,16 @@ def _suggest_reply_for_chat_llm(
         "- فقط إذا لم يوجد أي Quick Reply أو رد معلّم مناسب، اترك `qr_ids` فاضية واكتب رد مختصر وراقٍ بلهجة بحرينية بيضاء (أو إنجليزي مختصر إذا كتب بالإنجليزي) في `custom_bahraini`.\n\n"
         f"{CS_PLAYBOOK_SUMMARY}\n\n"
         + (f"{learned_block}\n\n" if learned_block else "")
+        + (f"{learned_grp_block}\n\n" if learned_grp_block else "")
         + f"=== قائمة الـ Quick Replies المتاحة ===\n{qr_catalog or '(غير متاحة حالياً)'}\n\n"
         f"=== محادثة العميل ({ch.get('name')} — {ch.get('phone')}) ===\n{ctx_blob}\n\n"
         "صنّف المحادثة أيضاً في حقل `triage` إلى واحد من 3 قيم فقط:\n"
         "- `no_reply`: العميل ما يحتاج أي رد (قال اوك/تمام/شكراً/تسلم/👍/Alright/reaction/sticker، أو خلّص حجزه في البوت، أو رسالة سبام).\n"
         "- `auto_quick_reply`: استفسار روتيني بسيط وآمن 100% يخلص بالـ Quick Replies الرسمية (أسعار، أوقات عمل، مواقع الفروع، رسوم التوصيل، رابط الطلب، ترحيب عام لطلب موظف بلا نص، أو 'عليكم بالعافية الله يغنيكم' بعد الدفع). ممنوع تماماً استخدامه لو في شكوى أو تلف أو بقع أو استفسار جاهزية بدون فاتورة واضحة أو تغيير موعد/موقع أو فويس/صورة.\n"
         "- `needs_human`: يحتاج تدخّل حازم شخصياً (شكوى/تلف/تغيّر لون/بقع/مفقود، سؤال هل الجوتي جاهز بدون فاتورة واضحة، تغيير موعد أو موقع توصيل، فويس، صورة بدون نص واضح، أو طلب خاص).\n"
-        "- **رسالة تصعيد للفروع أو التوصيل (`group_escalation_en`)**: إذا كان العميل يشتكي أو عنده مشكلة تحتاج التأكد من **الفرع** (استخرج اسم الفرع من الفاتورة/الريسيت في الشات مثل `@Damistan Branch` أو `@Sitra Branch` أو `@Riffa Branch` أو `@Arad Branch` أو `@Busaiteen Branch` أو `@Saar Branch`، أو `@Branch` إذا لم يُذكر) أو من **التوصيل** (`@Delivery`) — مثل رقم خاطئ على الريسيت، طلب متأخر، قطعة ناقصة، تلف/بقعة، تأجيل استلام/توصيل — اكتب في `group_escalation_en` رسالة إنجليزية **صافية ومختصرة ومهنية وجاهزة للنسخ المباشر** تبدأ بمنشن الفرع أو التوصيل (وسيتم استبدال الاسم تلقائياً بـ `@رقم_الفرع` لعمل mention حقيقي في واتساب) وتذكر رقم العميل ورقم الفاتورة إن وُجد (مثال: `@Sitra Branch — Please check, this customer (33264642) is complaining that they received receipt #BL48963 by mistake (wrong number).`). وإذا لا تحتاج تصعيد لفرع أو توصيل اتركها فارغة `\"\"`.\n\n"
+        "- **رسالة مقترحة للجروب (`group_escalation_en` + `group_target`)**: إذا كان العميل يشتكي أو يحتاج متابعة من جروب معيّن، حدّد **`group_target`** بقيمة واحدة من: `complaints` (شكوى/تعويض/Happy Points/تلف)، `customer_service` (متابعة عامة/رقم خاطئ على الريسيت)، `delivery` (استلام/توصيل/تأجيل)، `branch` (تأكد مباشر من فرع). واكتب في `group_escalation_en` رسالة **قصيرة جداً، طبيعية، كأن إنسان كتبها وليس AI، بالبحريني البسيط (أو إنجليزي مختصر لو يخص فرع/مندوب)**، بدون كلام زايد أو كلمات مثل \"شباب\" أو \"جيكو\" لو موجهة للمدير، وبدون تنسيق مبالغ فيه — ابدأ بـ `@رقم_الفرع` (أو `@Delivery`) لو لفرع/دليفري، وحط رقم العميل والمشكلة باختصار ورابط الفاتورة إن وُجد! وإذا لا تحتاج رسالة لجروب اترك `group_escalation_en` فارغة `\"\"`.\n\n"
         "أرجع JSON فقط بدون markdown:\n"
-        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": "", "group_escalation_en": ""}'
+        '{"triage": "needs_human", "summary": "ملخص مختصر بلهجة بحرينية بيضاء راقية للسياق", "action": "الأكشن المطلوب من حازم بجملة قصيرة ومباشرة", "use_learned": false, "qr_ids": [9, 12], "custom_bahraini": "", "group_target": "customer_service", "group_escalation_en": ""}'
     )
     try:
         raw_out = _call_gemini_text(prompt, api_key, timeout=25)
@@ -1128,6 +1177,9 @@ def _suggest_reply_for_chat_llm(
             triage = "needs_human"
         summary = str(parsed.get("summary") or "").strip() or ctx_blob
         action_txt = str(parsed.get("action") or "").strip()
+        group_target = str(parsed.get("group_target") or "customer_service").strip().lower()
+        if group_target not in _GROUP_TARGET_LABELS:
+            group_target = "customer_service"
         group_esc = _replace_branch_mentions_with_numbers(str(parsed.get("group_escalation_en") or "").strip())
         use_learned = bool(parsed.get("use_learned"))
         custom = str(parsed.get("custom_bahraini") or "").strip()
@@ -1139,6 +1191,7 @@ def _suggest_reply_for_chat_llm(
                 "messages": [custom],
                 "qr_labels": ["🧠 رد متعلّم من حازم/مصطفى"],
                 "source": "learned",
+                "group_target": group_target,
                 "group_escalation_en": group_esc,
             }
         qr_ids = [str(x).strip() for x in (parsed.get("qr_ids") or []) if str(x).strip()]
@@ -1154,10 +1207,10 @@ def _suggest_reply_for_chat_llm(
                     lbl = f"\\{qobj['shortcut']} ({qobj.get('title') or qid})"
                 chosen_labels.append(lbl)
         if chosen_msgs:
-            return {"triage": triage, "summary": summary, "action": action_txt, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply", "group_escalation_en": group_esc}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": chosen_msgs, "qr_labels": chosen_labels, "source": "quick_reply", "group_target": group_target, "group_escalation_en": group_esc}
         if custom:
-            return {"triage": triage, "summary": summary, "action": action_txt, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom", "group_escalation_en": group_esc}
-        return {"triage": triage, "summary": summary, "action": action_txt, "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": group_esc}
+            return {"triage": triage, "summary": summary, "action": action_txt, "messages": [custom], "qr_labels": ["رد بحريني مخصص"], "source": "custom", "group_target": group_target, "group_escalation_en": group_esc}
+        return {"triage": triage, "summary": summary, "action": action_txt, "messages": [], "qr_labels": [], "source": "none", "group_target": group_target, "group_escalation_en": group_esc}
     except Exception:
         return {"triage": "needs_human", "summary": ctx_blob, "action": "", "messages": [], "qr_labels": [], "source": "none", "group_escalation_en": ""}
 
@@ -2724,6 +2777,7 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
             sug_source = sug.get("source") or "none"
+            group_target = str(sug.get("group_target") or "customer_service").strip()
             group_esc_en = str(sug.get("group_escalation_en") or "").strip()
         else:
             triage = "needs_human"
@@ -2732,6 +2786,7 @@ def check_and_notify_new_inbox_messages(
             sug_msgs = []
             sug_labels = []
             sug_source = "none"
+            group_target = "customer_service"
             group_esc_en = ""
 
         # 1) No reply needed (e.g. reaction / thank you / completed bot booking) -> mark Read directly
@@ -2867,11 +2922,15 @@ def check_and_notify_new_inbox_messages(
             for target_uid in recipients:
                 api.send_message(target_uid, delivery_card)
 
-        # If this complaint needs Branch or Delivery verification, send a clean standalone copy-paste English escalation message
+        # If this complaint needs a group message (Complaints / Customer Service / Delivery / Branch),
+        # send it as a clean standalone copy-paste message with an inline "✏️ تعديل الاقتراح" learning button!
         if group_esc_en:
-            _append_history("team_shared", "assistant", group_esc_en)
+            gd = _save_group_draft(recipients[0], group_target, group_esc_en, context_summary=learn_ctx, phone=ch.get("phone", ""))
+            g_lbl = _GROUP_TARGET_LABELS.get(group_target, "جروب الكاستمر سيرفيس")
+            _append_history("team_shared", "assistant", f"[{g_lbl}]\n{group_esc_en}")
             for target_uid in recipients:
-                api.send_message(target_uid, group_esc_en)
+                api.send_message(target_uid, f"📤 مقترح لـ {g_lbl}", disable_web_page_preview=True)
+                api.send_message(target_uid, group_esc_en, reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
 
 
 def check_and_followup_order_links(api: TelegramAPI, cfg: dict[str, Any]) -> None:
@@ -3173,6 +3232,7 @@ def summarize_unread_inbox(
             sug_msgs = sug["messages"]
             sug_labels = sug["qr_labels"]
             sug_source = sug.get("source") or "none"
+            group_target = str(sug.get("group_target") or "customer_service").strip()
             group_esc_en = str(sug.get("group_escalation_en") or "").strip()
         else:
             triage = "needs_human"
@@ -3180,6 +3240,7 @@ def summarize_unread_inbox(
             sug_msgs = []
             sug_labels = []
             sug_source = "none"
+            group_target = "customer_service"
             group_esc_en = ""
 
         # Category 1: No reply needed -> mark Read
@@ -3262,7 +3323,10 @@ def summarize_unread_inbox(
                 "card_txt": "\n".join(lines_card),
                 "markup": markup_card,
                 "delivery_card": _extract_delivery_card_if_present(ch),
+                "group_target": group_target,
                 "group_esc_en": group_esc_en,
+                "learn_ctx": learn_ctx,
+                "phone": ch.get("phone", ""),
             }
         )
 
@@ -3298,9 +3362,15 @@ def summarize_unread_inbox(
             if cfg is not None:
                 mirror_to_team(api, cfg, chat_id, sender_label, item["delivery_card"], disable_web_page_preview=True)
         if item["group_esc_en"]:
-            api.send_message(chat_id, item["group_esc_en"], disable_web_page_preview=True)
+            gt = item.get("group_target") or "customer_service"
+            gd = _save_group_draft(chat_id, gt, item["group_esc_en"], context_summary=item.get("learn_ctx", ""), phone=item.get("phone", ""))
+            g_lbl = _GROUP_TARGET_LABELS.get(gt, "جروب الكاستمر سيرفيس")
+            hdr_g = f"📤 مقترح لـ {g_lbl}"
+            api.send_message(chat_id, hdr_g, disable_web_page_preview=True)
+            api.send_message(chat_id, item["group_esc_en"], reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
             if cfg is not None:
-                mirror_to_team(api, cfg, chat_id, sender_label, item["group_esc_en"], disable_web_page_preview=True)
+                mirror_to_team(api, cfg, chat_id, sender_label, hdr_g, disable_web_page_preview=True)
+                mirror_to_team(api, cfg, chat_id, sender_label, item["group_esc_en"], reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
 
 
 def run_end_of_day_routine(api: TelegramAPI, cfg: dict[str, Any], target_chat_id: str | int | None = None) -> None:
@@ -3831,6 +3901,26 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
                 f"✅ Approved plan to create Tag {tag_num} (batch of 300 untagged).\n"
                 "Open Dilmun ERP / run Browser Agent to execute the tag assignment safely.",
             )
+        return
+
+    if data.startswith("edit_grp_"):
+        gd_id = data.split("_", 2)[-1].strip()
+        gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
+        gd = gstore.get("drafts", {}).get(gd_id)
+        if not gd:
+            api.answer_callback(cq_id, "الاقتراح ده منتهي.")
+            return
+        wait_key = f"{chat_id}:{from_user_id}"
+        gstore.setdefault("awaiting_edit", {})[wait_key] = gd_id
+        _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+        api.answer_callback(cq_id, "اكتب أو سجّل تعديلك الآن")
+        g_lbl = _GROUP_TARGET_LABELS.get(gd.get("group_target", ""), "الجروب")
+        api.send_message(
+            chat_id,
+            f"✏️ {actor_label} — اكتب صياغتك اللي تفضّلها لـ **{g_lbl}** الآن (كتابة أو فويس):\n"
+            "هحفظها في ذاكرة البوت 🧠 عشان يتعلم أسلوبك ويطبقه المرة الجاية، وهبعث لك الرسالة الجديدة صافية للنسخ.\n"
+            "(أرسل `إلغاء` لو تراجعت).",
+        )
         return
 
     if data.startswith("custom_wa_"):
@@ -4410,6 +4500,36 @@ def run_bot_loop() -> None:
                                 api.send_message(uid, f"💬 [{sender_label} للبوت]: {text.strip()}")
                             except Exception:
                                 pass
+                # Intercept edited group message when user clicked "✏️ تعديل الاقتراح (وتعليم البوت)"
+                if text.strip():
+                    gstore = _load_json_store(PENDING_GROUP_DRAFTS_PATH, {"drafts": {}, "awaiting_edit": {}})
+                    g_await = gstore.get("awaiting_edit") or {}
+                    g_wait_key = f"{chat_id}:{from_user_id}"
+                    g_pending_id = g_await.get(g_wait_key) or g_await.get(str(chat_id))
+                    g_matched = g_wait_key if g_wait_key in g_await else (str(chat_id) if str(chat_id) in g_await else None)
+                    if g_pending_id and g_matched:
+                        new_grp_txt = text.strip()
+                        g_await.pop(g_matched, None)
+                        if new_grp_txt.lower() in ("إلغاء", "الغاء", "cancel"):
+                            _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+                            api.send_message(chat_id, "↩️ تم إلغاء تعديل رسالة الجروب.")
+                            continue
+                        gd = gstore.get("drafts", {}).get(g_pending_id)
+                        if gd:
+                            gd["message"] = new_grp_txt
+                            _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+                            record_learned_group_message(
+                                gd.get("group_target", "customer_service"),
+                                gd.get("context_summary", ""),
+                                new_grp_txt,
+                                author=sender_label,
+                            )
+                            g_lbl = _GROUP_TARGET_LABELS.get(gd.get("group_target", ""), "الجروب")
+                            api.send_message(chat_id, f"🧠 تم الحفظ! البوت تعلّم أسلوبك لـ **{g_lbl}**:")
+                            api.send_message(chat_id, new_grp_txt, reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
+                            continue
+                        _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+
                 # Intercept custom reply when THIS user clicked "✍️ رد مخصص (وتعليم البوت)"
                 if text.strip():
                     wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}})
