@@ -382,12 +382,49 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
     loc = _grab(r"location\s*link|location")
     if not loc or not loc.startswith("http"):
         loc = str(ch.get("location_link") or "").strip()
+    all_joined = "\n".join(str(m.get("text") or "") for m in (ch.get("recent_messages") or []))
+    all_low = all_joined.lower()
+    is_carpet = bool(re.search(r"(سجاد|زولي[ةه]|موكيت|carpet|rug)", all_joined, re.IGNORECASE))
+    inv_link_m = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", all_joined, re.IGNORECASE)
+    inv_link = inv_link_m.group(1).strip() if inv_link_m else str(ch.get("latest_invoice_url") or "").strip()
+    imeta = fetch_invoice_metadata(inv_link) if inv_link else {}
+    branch_name = ""
+    br_m = re.search(r"(?:Branch|الفرع)\s*[:：\-]?\s*([^\n]+)", all_joined, re.IGNORECASE)
+    if br_m:
+        branch_name = br_m.group(1).strip()
+    elif imeta.get("branch"):
+        branch_name = imeta["branch"]
+
+    # Smart Service tag enrichment: Economy / Normal / Urgent / Re-service / Re-fix / Changing delivery address / Reschedule / Carpet
     service = _grab(r"service")
-    if service:
-        if ("اقتصاد" in joined or "economic" in low) and "اقتصاد" not in service and "economic" not in service.lower():
-            service = f"{service} (الخدمة الاقتصادية)"
-        elif ("عادي" in joined or "normal" in low or "regular" in low) and "عادي" not in service and "normal" not in service.lower():
-            service = f"{service} (الخدمة العادية)"
+    svc_tags: list[str] = []
+    if re.search(r"(re[\-\s]?fix|معاين[ةه]\s*وتعديل|تصليح|تعديل\s*تلف|تلف|اخترب)", all_joined, re.IGNORECASE):
+        svc_tags.append("Re-fix")
+    elif re.search(r"(re[\-\s]?service|إعادة\s*(?:خدمة|غسيل)|اعادة\s*(?:خدمة|غسيل)|مب\s*نظيف|ما\s*تنظف)", all_joined, re.IGNORECASE):
+        svc_tags.append("Re-service")
+    if re.search(r"(chang\w*\s*(?:delivery\s*)?address|new\s*address|تغيير\s*(?:العنوان|الموقع)|غير\s*(?:العنوان|الموقع)|عنوان\s*(?:ثاني|جديد|يديد)|لوكيشن\s*(?:ثاني|جديد))", all_joined, re.IGNORECASE):
+        svc_tags.append("Changing delivery address")
+    elif re.search(r"(reschedule|تأجيل|تاجيل|تغيير\s*الموعد|تغير\s*الموعد)", all_joined, re.IGNORECASE):
+        svc_tags.append("Reschedule")
+    if is_carpet and "carpet" not in service.lower() and "سجاد" not in service:
+        svc_tags.append("Carpet cleaning")
+    inv_svc = str(imeta.get("service_type") or "").strip().lower()
+    if re.search(r"(سوبر\s*مستعجل|super\s*fast)", all_joined, re.IGNORECASE) or "super" in inv_svc:
+        svc_tags.append("Super Fast")
+    elif re.search(r"(مستعجل|urgent|express)", all_joined, re.IGNORECASE) or any(k in inv_svc for k in ("urgent", "express", "fast")):
+        svc_tags.append("Urgent")
+    elif re.search(r"(اقتصاد|econom)", all_joined, re.IGNORECASE) or "econom" in inv_svc:
+        svc_tags.append("Economy")
+    elif re.search(r"(عادي|normal|regular)", all_joined, re.IGNORECASE) or any(k in inv_svc for k in ("normal", "regular")):
+        svc_tags.append("Normal")
+
+    # Merge detected tags cleanly without duplicating words already in customer's Service text
+    svc_low = service.lower()
+    extra_tags = [t for t in svc_tags if t.lower() not in svc_low]
+    if service and extra_tags:
+        service = f"{service} ({' / '.join(extra_tags)})"
+    elif not service and extra_tags:
+        service = " / ".join(extra_tags)
 
     pref_time = ""
     tm = re.search(r"[✅✓]\s*(\d{1,2}\s*-\s*\d{1,2}\s*(?:am|pm))", joined, re.IGNORECASE)
@@ -397,19 +434,6 @@ def _extract_delivery_card_if_present(ch: dict[str, Any]) -> str:
         tm2 = re.search(r"preferred\s*time[^\n]*\n([^\n]+)", joined, re.IGNORECASE)
         if tm2:
             pref_time = tm2.group(1).strip()
-
-    all_joined = "\n".join(str(m.get("text") or "") for m in (ch.get("recent_messages") or []))
-    is_carpet = bool(re.search(r"(سجاد|زولي[ةه]|موكيت|carpet|rug)", all_joined, re.IGNORECASE))
-    inv_link_m = re.search(r"(https?://1991cleaning\.com/invoice/[^\s\"'<>]+)", all_joined, re.IGNORECASE)
-    inv_link = inv_link_m.group(1).strip() if inv_link_m else str(ch.get("latest_invoice_url") or "").strip()
-    branch_name = ""
-    br_m = re.search(r"(?:Branch|الفرع)\s*[:：\-]?\s*([^\n]+)", all_joined, re.IGNORECASE)
-    if br_m:
-        branch_name = br_m.group(1).strip()
-    elif inv_link:
-        imeta = fetch_invoice_metadata(inv_link)
-        if imeta.get("branch"):
-            branch_name = imeta["branch"]
 
     lines: list[str] = []
     if is_carpet:
@@ -2588,7 +2612,7 @@ def run_ai_agent(
         "   - `📜 قبلها:` (هيستوري مختصر لآخر ما دار في الشات مثل: أرسلنا الرابط / قال الرابط ما يشتغل / أرسلنا الفاتورة)\n"
         "   - `💬 الجديد:` (الرسالة الجديدة من العميل + ملخص الفويس `🎤` أو الفيديو `🎥` إن وُجد)\n"
         "   - `🎯 الأكشن:` (الإجراء المطلوب أو الرد المقترح)\n"
-        "   - **بطاقة التوصيل (Delivery Card)**: لو العميل أرسل بيانات الاستلام، أرسلها صافية للنسخ (شاملة `Location link` و`Branch` و`Invoice link` إن وُجدوا).\n"
+        "   - **بطاقة التوصيل (Delivery Card)**: لو العميل أرسل بيانات الاستلام، أرسلها صافية للنسخ (شاملة `Location link` و`Branch` و`Invoice link` إن وُجدوا) وتأكد دائماً من كتابة نوع الخدمة أو سبب الطلب بدقة في خانة `Service:` (مثل `Economy`, `Normal`, `Urgent`, `Re-service`, `Re-fix`, `Changing delivery address`, `Reschedule`, `Carpet cleaning` أو أي شيء يطلبه العميل).\n"
         "   - **رسالة التصعيد للفروع أو التوصيل (مع `@الاسم` المطابق لتليفون حازم)**: لو الشكوى تحتاج مراجعة فرع أو توصيل، اقرأ الفرع من `invoice_metadata` واكتب رسالة مختصرة وطبيعية تبدأ بـ `@الاسم` المطابق للمحفوظ في تليفون حازم: Damistan=`@1991 laundry Damistan`, Riffa=`@Lauadry Riffa`, Sitra=`@Sitra Laundry`, Arad=`@1991 Laundy ARAD`, Busaiteen/AL SAYH=`@BUSAITEEN LAUNDRY`, Saar/SAR=`@1991 Saar Branch`, Delivery=`@Driver 1 - Mostafa`. **ممنوع تماماً عمل منشن لـ `@1991 CX` (ده رقم حازم نفسه!).**\n"
         "5) **دليل خدمة العملاء المعتمد (1991 Laundry Playbook):**\n"
         f"{CS_PLAYBOOK_SUMMARY}\n"
