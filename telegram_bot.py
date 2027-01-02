@@ -1145,6 +1145,59 @@ _GROUP_TARGET_LABELS: dict[str, str] = {
 }
 
 
+def _ai_rewrite_customer_reply(
+    draft: dict[str, Any],
+    instruction: str,
+    api_key: str,
+) -> str:
+    """Use Gemini to follow Hazem's natural instruction (translate to EN, polish in Bahraini AR, shorten, apologize, etc.)
+    and return ONLY the clean ready-to-send customer message text."""
+    if not api_key:
+        return instruction.strip()
+    ctx = str(draft.get("context_summary") or "").strip()
+    prev_msg = str(draft.get("message") or "").strip()
+    cname = str(draft.get("customer_name") or "عميل").strip()
+    prompt = (
+        "أنت مساعد ذكي لخدمة عملاء مغسلة 1991 Laundry في البحرين.\n"
+        "حازم يوجّهك الآن لصياغة أو ترجمة أو تعديل رد سيتم إرساله للعميل على واتساب.\n"
+        f"• العميل: {cname} ({draft.get('phone', '')})\n"
+        + (f"• سياق المحادثة: {ctx}\n" if ctx else "")
+        + (f"• المسودة السابقة (إن وُجدت): {prev_msg}\n" if prev_msg else "")
+        + f"• توجيه حازم: {instruction}\n\n"
+        "القواعد الصارمة:\n"
+        "1. نفّذ توجيه حازم بدقة (لو طلب الترجمة للإنجليزي اكتب بالإنجليزية الطبيعية المهذبة؛ لو طلب بالعربي اكتب بلهجة بحرينية بيضاء مختصرة وراقية؛ لو طلب تعديل نبرة أو اختصار نفّذه).\n"
+        "2. أرجع **نص الرسالة الصافي للعميل فقط** بدون أي مقدمات أو شروحات أو علامات تنصيص."
+    )
+    try:
+        out = _call_gemini_text(prompt, api_key, timeout=25).strip()
+        return out.strip('"').strip("'").strip() or instruction.strip()
+    except Exception:
+        return instruction.strip()
+
+
+def _wa_draft_keyboard(draft_id: str, has_msg: bool = True, msg_count: int = 1) -> dict[str, Any]:
+    rows: list[list[dict[str, str]]] = []
+    if has_msg:
+        btn_lbl = f"✅ ابعت ({msg_count} رسائل)" if msg_count > 1 else "✅ ابعت"
+        rows.append([
+            {"text": btn_lbl, "callback_data": f"send_wa_{draft_id}"},
+            {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft_id}"},
+        ])
+        rows.append([
+            {"text": "🤖 وجّه الـ AI (صياغة/ترجمة)", "callback_data": f"ai_wa_{draft_id}"},
+            {"text": "✍️ رد مخصص", "callback_data": f"custom_wa_{draft_id}"},
+        ])
+    else:
+        rows.append([
+            {"text": "🤖 وجّه الـ AI (صياغة/ترجمة)", "callback_data": f"ai_wa_{draft_id}"},
+            {"text": "✍️ رد مخصص", "callback_data": f"custom_wa_{draft_id}"},
+        ])
+        rows.append([
+            {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft_id}"},
+        ])
+    return {"inline_keyboard": rows}
+
+
 def _save_group_draft(
     tg_chat_id: str | int,
     group_target: str,
@@ -2242,17 +2295,7 @@ def _execute_agent_tool(
         return {
             "ok": True,
             "draft": draft,
-            "_reply_markup": {
-                "inline_keyboard": [
-                    [
-                        {"text": "✅ موافق — ابعت للعميل", "callback_data": f"send_wa_{draft['draft_id']}"},
-                        {"text": "❌ إلغاء المسودة", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ],
-                    [
-                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
-                    ],
-                ]
-            },
+            "_reply_markup": _wa_draft_keyboard(draft["draft_id"], has_msg=True, msg_count=1),
         }
 
     if tool == "list_quick_replies":
@@ -2964,18 +3007,7 @@ def check_and_notify_new_inbox_messages(
                 messages=sug_msgs,
                 context_summary=learn_ctx,
             )
-            btn_lbl = f"✅ ابعت ({len(sug_msgs)} رسائل)" if len(sug_msgs) > 1 else "✅ ابعت"
-            reply_markup = {
-                "inline_keyboard": [
-                    [
-                        {"text": btn_lbl, "callback_data": f"send_wa_{draft['draft_id']}"},
-                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ],
-                    [
-                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
-                    ],
-                ]
-            }
+            reply_markup = _wa_draft_keyboard(draft["draft_id"], has_msg=True, msg_count=len(sug_msgs))
         else:
             draft = _save_wa_draft(
                 recipients[0],
@@ -2986,14 +3018,7 @@ def check_and_notify_new_inbox_messages(
                 messages=[],
                 context_summary=learn_ctx,
             )
-            reply_markup = {
-                "inline_keyboard": [
-                    [
-                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
-                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ]
-                ]
-            }
+            reply_markup = _wa_draft_keyboard(draft["draft_id"], has_msg=False)
 
         out_msg = "\n".join(alert_lines)
         _append_history("team_shared", "assistant", out_msg)
@@ -3382,26 +3407,10 @@ def summarize_unread_inbox(
             combined_preview = "\n---\n".join(sug_msgs)
             lines_card.append(f"💡 الرد المقترح:\n{combined_preview[:500]}")
             draft = _save_wa_draft(chat_id, ch.get("conv_id"), ch.get("phone", ""), ch.get("name", "عميل"), combined_preview, messages=sug_msgs, context_summary=learn_ctx)
-            btn_lbl = f"✅ ابعت ({len(sug_msgs)} رسائل)" if len(sug_msgs) > 1 else "✅ ابعت"
-            markup_card = {
-                "inline_keyboard": [
-                    [
-                        {"text": btn_lbl, "callback_data": f"send_wa_{draft['draft_id']}"},
-                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ],
-                    [{"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"}],
-                ]
-            }
+            markup_card = _wa_draft_keyboard(draft["draft_id"], has_msg=True, msg_count=len(sug_msgs))
         else:
             draft = _save_wa_draft(chat_id, ch.get("conv_id"), ch.get("phone", ""), ch.get("name", "عميل"), "", messages=[], context_summary=learn_ctx)
-            markup_card = {
-                "inline_keyboard": [
-                    [
-                        {"text": "✍️ رد مخصص (وتعليم البوت)", "callback_data": f"custom_wa_{draft['draft_id']}"},
-                        {"text": "❌ تجاهل", "callback_data": f"cancel_wa_{draft['draft_id']}"},
-                    ]
-                ]
-            }
+            markup_card = _wa_draft_keyboard(draft["draft_id"], has_msg=False)
 
         pending_cards_to_send.append(
             {
@@ -3817,6 +3826,26 @@ def handle_text_message(
         mirror_to_team(api, cfg, chat_id, sender_label, out, reply_markup=markup)
         return
 
+    if cmd == "/ai":
+        ai_q = raw[len("/ai"):].strip()
+        if not ai_q:
+            api.send_message(
+                chat_id,
+                "🤖 **وضع الشات مع الـ AI جاهز!**\n"
+                "تقدر تكتب أو تسجّل فويس مباشرة في أي وقت (أو تضغط زر **🤖 وجّه الـ AI** تحت أي محادثة):\n"
+                "• مثال 1: `رد على محادثة رقم 3 بالإنجليزي وقوله الطلب جاهز بكره`\n"
+                "• مثال 2: `ترجم لي الكلام ده للإنجليزي بشكل مهذب: ...`\n"
+                "• مثال 3: `صغ لي رد لبق للعميل رقم 2 إنا ما نقدر نعوضه`\n"
+                "وهجهّز لك الرد وأعرضه عليك للموافقة قبل ما يتبعت لأي عميل.",
+            )
+            return
+        gemini_key = get_gemini_api_key(cfg)
+        if gemini_key:
+            reply_txt, reply_markup = run_ai_agent(api, chat_id, ai_q, gemini_key, photo_rel=photo_rel)
+            api.send_message(chat_id, reply_txt, reply_markup=reply_markup)
+            mirror_to_team(api, cfg, chat_id, sender_label, reply_txt, reply_markup=reply_markup)
+        return
+
     if cmd in ("/work", "/run", "/check", "/inbox"):
         summarize_unread_inbox(api, chat_id, get_gemini_api_key(cfg), cfg=cfg, sender_label=sender_label)
         return
@@ -4005,6 +4034,27 @@ def handle_callback(api: TelegramAPI, cfg: dict[str, Any], cq: dict[str, Any]) -
             f"✏️ {actor_label} — اكتب صياغتك اللي تفضّلها لـ **{g_lbl}** الآن (كتابة أو فويس):\n"
             "هحفظها في ذاكرة البوت 🧠 عشان يتعلم أسلوبك ويطبقه المرة الجاية، وهبعث لك الرسالة الجديدة صافية للنسخ.\n"
             "(أرسل `إلغاء` لو تراجعت).",
+        )
+        return
+
+    if data.startswith("ai_wa_"):
+        draft_id = data.split("_", 2)[-1].strip()
+        store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
+        draft = store.get("drafts", {}).get(draft_id)
+        if not draft or draft.get("status") != "pending":
+            api.answer_callback(cq_id, "المسودة دي منتهية أو اتبعتت قبل كده.")
+            return
+        wait_key = f"{chat_id}:{from_user_id}"
+        store.setdefault("awaiting_ai_wa", {})[wait_key] = draft_id
+        (store.get("awaiting_custom_wa") or {}).pop(wait_key, None)
+        _save_json_store(PENDING_WA_DRAFTS_PATH, store)
+        api.answer_callback(cq_id, "وجّه الـ AI الآن")
+        api.send_message(
+            chat_id,
+            f"🤖 {actor_label} — قولي توجيهك للـ AI بخصوص **{draft['customer_name']}** ({draft['phone']}) (كتابة أو فويس):\n"
+            "• مثال: `ترجم للإنجليزي: الجوتي جاهز بكره الساعة 8:30 مساءً`\n"
+            "• مثال: `رد عليه بلهجة بحرينية لطيفة واعتذر له عن التأخير`\n"
+            "هصيغ الرد وأعرضه عليك بأزرار الموافقة قبل الإرسال (أرسل `إلغاء` لو تراجعت).",
         )
         return
 
@@ -4308,6 +4358,7 @@ def run_bot_loop() -> None:
                 "commands": [
                     {"command": "work", "description": "فحص كل الشاتات الـ Unread (Read + رد تلقائي + اللي يحتاج تدخلك)"},
                     {"command": "run", "description": "نفس /work — فحص وتنفيذ الشاتات فوراً"},
+                    {"command": "ai", "description": "توجيه الـ AI لصياغة أو ترجمة رد وعرضه للموافقة"},
                     {"command": "autoreplies", "description": "سجل الرسائل اللي اترد عليها تلقائياً اليوم"},
                     {"command": "daily", "description": "التقرير اليومي (نسخة المدير + التفصيلية)"},
                     {"command": "eod", "description": "روتين نهاية اليوم (تقرير + تاج 300 + حملة 8:30 ص)"},
@@ -4614,6 +4665,39 @@ def run_bot_loop() -> None:
                             api.send_message(chat_id, new_grp_txt, reply_markup=_group_edit_markup(gd["draft_id"]), disable_web_page_preview=True)
                             continue
                         _save_json_store(PENDING_GROUP_DRAFTS_PATH, gstore)
+
+                # Intercept AI-guided reply instruction when user clicked "🤖 وجّه الـ AI (صياغة/ترجمة)"
+                if text.strip():
+                    wa_store = _load_json_store(PENDING_WA_DRAFTS_PATH, {"drafts": {}, "active_by_chat": {}, "awaiting_custom_wa": {}, "awaiting_ai_wa": {}})
+                    ai_await_map = wa_store.get("awaiting_ai_wa") or {}
+                    wait_key = f"{chat_id}:{from_user_id}"
+                    pending_ai_id = ai_await_map.get(wait_key) or ai_await_map.get(str(chat_id))
+                    ai_matched_key = wait_key if wait_key in ai_await_map else (str(chat_id) if str(chat_id) in ai_await_map else None)
+                    if pending_ai_id and ai_matched_key:
+                        instr_txt = text.strip()
+                        ai_await_map.pop(ai_matched_key, None)
+                        if instr_txt.lower() in ("إلغاء", "الغاء", "cancel"):
+                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
+                            api.send_message(chat_id, "↩️ تم إلغاء وضع توجيه الـ AI.")
+                            continue
+                        cdraft = wa_store.get("drafts", {}).get(pending_ai_id)
+                        if cdraft and cdraft.get("status") == "pending":
+                            rewritten = _ai_rewrite_customer_reply(cdraft, instr_txt, get_gemini_api_key(cfg))
+                            cdraft["messages"] = [rewritten]
+                            cdraft["message"] = rewritten
+                            cdraft["is_custom_taught"] = True
+                            cdraft["taught_by"] = sender_label
+                            _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
+                            api.send_message(
+                                chat_id,
+                                f"🤖 **مسودة الـ AI المقترحة (قبل الإرسال):**\n"
+                                f"• العميل: {cdraft['customer_name']} ({cdraft['phone']})\n"
+                                f"• النص:\n{rewritten}\n\n"
+                                "موافق أبعته للعميل؟",
+                                reply_markup=_wa_draft_keyboard(cdraft["draft_id"], has_msg=True, msg_count=1),
+                            )
+                            continue
+                        _save_json_store(PENDING_WA_DRAFTS_PATH, wa_store)
 
                 # Intercept custom reply when THIS user clicked "✍️ رد مخصص (وتعليم البوت)"
                 if text.strip():
