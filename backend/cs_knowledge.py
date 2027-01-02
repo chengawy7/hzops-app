@@ -100,6 +100,72 @@ def format_learned_replies_prompt(max_items: int = 20) -> str:
     return "\n".join(lines)
 
 
+LEARNED_GROUP_MSGS_PATH: Path = DATA_DIR / "learned_group_messages.json"
+
+
+def load_learned_group_messages() -> list[dict[str, Any]]:
+    """Load human-style group escalation message examples taught by Hazem."""
+    if not LEARNED_GROUP_MSGS_PATH.exists():
+        return []
+    try:
+        raw = json.loads(LEARNED_GROUP_MSGS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            items = raw.get("items") or []
+            return items if isinstance(items, list) else []
+        if isinstance(raw, list):
+            return raw
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def record_learned_group_message(
+    group_target: str,
+    context_summary: str,
+    message_text: str,
+    author: str = "Hazem",
+) -> dict[str, Any]:
+    """Save an edited/preferred group escalation message so the bot matches Hazem's real voice."""
+    clean_msg = str(message_text or "").strip()
+    if not clean_msg:
+        return {}
+    items = load_learned_group_messages()
+    entry = {
+        "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "author": str(author or "Hazem").strip(),
+        "group_target": str(group_target or "customer_service").strip(),
+        "context": str(context_summary or "").strip()[:260],
+        "message": clean_msg[:800],
+    }
+    items = [it for it in items if not (it.get("message") == entry["message"] and it.get("group_target") == entry["group_target"])]
+    items.append(entry)
+    if len(items) > 40:
+        items = items[-40:]
+    LEARNED_GROUP_MSGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LEARNED_GROUP_MSGS_PATH.write_text(
+        json.dumps({"items": items}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return entry
+
+
+def format_learned_group_messages_prompt(max_items: int = 12) -> str:
+    """Format Hazem's preferred group escalation examples as few-shot guidance for Gemini."""
+    items = load_learned_group_messages()
+    base = [
+        "=== أسلوب حازم المفضّل لرسائل الجروبات (طبيعي، مختصر، بشري، بدون تفاصيل زايدة أو ترتيب آلي!) ===",
+        "مثال معتمد (جروب الشكاوى / للمدير):",
+        "هاي الكستمر 37133305 عنده مشكلة إن الـ happy points ثابت على 14.79 وما يتغير من تاريخ 16/11\n"
+        "هاي الفاتورة من 16/11:\nhttps://1991cleaning.com/invoice/...\nوهاي آخر فاتورة:\nhttps://1991cleaning.com/invoice/...",
+    ]
+    for i, it in enumerate(items[-max_items:], 1):
+        tgt = str(it.get("group_target") or "").strip()
+        ctx = str(it.get("context") or "").replace("\n", " ").strip()
+        msg = str(it.get("message") or "").strip()
+        base.append(f"{i}. [{tgt}] الحالة: {ctx}\n   رسالة حازم المعتمدة:\n{msg}")
+    return "\n".join(base)
+
+
 CS_PLAYBOOK_SUMMARY = """
 === دليل خدمة عملاء 1991 Laundry (مرجع ذكي للردود — الأولوية دائماً للـ Quick Replies الرسمية) ===
 
