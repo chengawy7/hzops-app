@@ -1012,12 +1012,94 @@ def _detect_carpet_inquiry_reply(ch: dict[str, Any], quick_replies: list[dict[st
     }
 
 
+_DILMUN_AUTO_MENU_RE = re.compile(
+    r"(مرحباً بك في مغسلة 1991|Welcome to 1991 Laundry|كيف يمكننا خدمتك اليوم|How can we assist you today|"
+    r"An agent will contact you soon|The agent is not available right now|اختر اللغة المفضلة لديك|"
+    r"نحن نهتم برأيك|يرجى اختيار الخيار المناسب|Please choose the appropriate\s+option)",
+    re.IGNORECASE,
+)
+
+
+def _customer_awaiting_human_reply(ch: dict[str, Any]) -> bool:
+    """Return True if the latest meaningful (non-Dilmun-auto-menu) message in the thread is from the customer."""
+    rec = ch.get("recent_messages") or []
+    for rm in reversed(rec):
+        if rm.get("from") == "customer":
+            return True
+        txt = str(rm.get("text") or "").strip()
+        mtype = str(rm.get("type") or "").lower()
+        if mtype == "interactive" or _DILMUN_AUTO_MENU_RE.search(txt):
+            continue
+        return False
+    return False
+
+
+_SIMPLE_GREETING_AR_RE = re.compile(
+    r"^(?:السلام\s*عليكم(?:\s*ورحمة\s*الله(?:\s*وبركاته)?)?|سلام\s*عليكم|مرحبا|مرحباً|هلا(?:\s*والله)?|أهلا|اهلا|أهلاً|صباح\s*الخير|مساء\s*الخير|يعطيكم\s*العافية|مساكم\s*الله\s*بالخير)[\s!؟?.🌹🙏]*$",
+    re.IGNORECASE,
+)
+_SIMPLE_GREETING_EN_RE = re.compile(
+    r"^(?:hi|hello|hey|good\s*morning|good\s*afternoon|good\s*evening|salam|assalam\s*alaikum|hello!?\s*can\s*i\s*get\s*more\s*info\s*on\s*this\??|مرحبًا!?\s*هل\s*يمكنني\s*الحصول\s*على\s*مزيد\s*من\s*المعلومات\s*حول\s*هذا\??)[\s!?.]*$",
+    re.IGNORECASE,
+)
+
+
+def _detect_simple_greeting_reply(ch: dict[str, Any], quick_replies: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Deterministic auto-reply for simple greetings (e.g. 'سلام عليكم' -> QR #21 / 'Hello' -> QR #29)."""
+    q = str(ch.get("latest_inbound_text") or "").strip()
+    if not q or q.startswith("["):
+        return None
+    q_by_id = {str(qr.get("id")): qr for qr in (quick_replies or [])}
+    if _SIMPLE_GREETING_AR_RE.match(q):
+        if "سلام" in q:
+            q21 = q_by_id.get("21")
+            body = str((q21 or {}).get("body") or "وعليكم السلام\nكيف نقدر نساعدكم ؟").strip()
+            if "نساعد" not in body:
+                body = f"{body}\nكيف نقدر نساعدكم ؟"
+            lbl = "QR #21 (وعليكم السلام)"
+        else:
+            q50 = q_by_id.get("50")
+            body = str((q50 or {}).get("body") or "مرحبا، كيف نقدر نساعدكم ؟").strip()
+            lbl = "QR #50 (مرحبا كيف نقدر نساعدكم)"
+        return {
+            "triage": "auto_quick_reply",
+            "summary": "العميل أرسل تحية عامة.",
+            "action": f"الرد بالتحية ({lbl}).",
+            "messages": [body],
+            "qr_labels": [lbl],
+            "source": "quick_reply",
+            "group_target": "customer_service",
+            "group_escalation_en": "",
+        }
+    if _SIMPLE_GREETING_EN_RE.match(q):
+        is_ar_info = "مرحب" in q
+        if is_ar_info:
+            q50 = q_by_id.get("50")
+            body = str((q50 or {}).get("body") or "مرحبا، كيف نقدر نساعدكم ؟").strip()
+            lbl = "QR #50 (مرحبا كيف نقدر نساعدكم)"
+        else:
+            q29 = q_by_id.get("29")
+            body = str((q29 or {}).get("body") or "Hi dear..How may i help you...?").strip()
+            lbl = "QR #29 (Hi dear..How may i help you...?)"
+        return {
+            "triage": "auto_quick_reply",
+            "summary": "العميل أرسل تحية/طلب معلومات عامة.",
+            "action": f"الرد بالترحيب ({lbl}).",
+            "messages": [body],
+            "qr_labels": [lbl],
+            "source": "quick_reply",
+            "group_target": "customer_service",
+            "group_escalation_en": "",
+        }
+    return None
+
+
 def _suggest_reply_for_chat(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
     api_key: str,
 ) -> dict[str, Any]:
-    """Wrapper: deterministic already-paid thanks + delivery charge + carpet inquiry + LLM + ready-time override."""
+    """Wrapper: deterministic already-paid thanks + delivery charge + carpet + simple greeting + LLM + ready-time override."""
     paid_hit = _detect_already_paid_thanks(ch, quick_replies)
     if paid_hit:
         return paid_hit
@@ -1027,6 +1109,9 @@ def _suggest_reply_for_chat(
     carpet_hit = _detect_carpet_inquiry_reply(ch, quick_replies)
     if carpet_hit:
         return carpet_hit
+    greet_hit = _detect_simple_greeting_reply(ch, quick_replies)
+    if greet_hit:
+        return greet_hit
     try:
         sug = _suggest_reply_for_chat_llm(ch, quick_replies, api_key)
     except Exception:
@@ -2553,7 +2638,7 @@ def check_and_notify_new_inbox_messages(
     """Poll WhatsApp Inbox via Inertia and notify authorized users about NEW inbound customer messages."""
     if not (cfg.get("enabled_auto_playwright_sync") and is_erp_connector_ready()):
         return
-    res = pull_inbox_actionable_chats(limit=8, filter_mode="needs_reply", headless=True)
+    res = pull_inbox_actionable_chats(limit=25, filter_mode="needs_reply", headless=True)
     if not res.get("connected"):
         return
     chats = res.get("chats") or []
@@ -2568,9 +2653,8 @@ def check_and_notify_new_inbox_messages(
         if mid not in seen:
             seen.add(mid)
             if not seed_only and (ch.get("unread_count", 0) > 0 or ch.get("want_to_talk") or ch.get("mode") == "AGENT"):
-                # Only alert if the latest message in the thread is from the customer
-                rec = ch.get("recent_messages") or []
-                if rec and rec[-1].get("from") == "customer":
+                # Alert if customer is awaiting a real reply (ignoring Dilmun ERP's automated welcome menu!)
+                if _customer_awaiting_human_reply(ch):
                     new_alerts.append(ch)
 
     # Persist latest 400 seen message IDs
@@ -2586,7 +2670,7 @@ def check_and_notify_new_inbox_messages(
         return
     quick_replies = _get_cached_quick_replies() if api_key else []
 
-    for ch in new_alerts[:8]:
+    for ch in new_alerts[:20]:
         # Fast path 1: Reaction (❤️/👍/✅), Sticker, or clear closing ack -> mark Read immediately!
         ended_reason = _detect_conversation_ended_signal(ch)
         if ended_reason and ch.get("conv_id"):
@@ -3108,8 +3192,7 @@ def summarize_unread_inbox(
         key = c.get("conv_id") or c.get("phone")
         if not key or key in chats_by_id:
             continue
-        rms = c.get("recent_messages") or []
-        cust_spoke_last = bool(rms and rms[-1].get("from") == "customer")
+        cust_spoke_last = _customer_awaiting_human_reply(c)
         if int(c.get("unread_count") or 0) > 0 or (cust_spoke_last and (c.get("want_to_talk") or c.get("mode") == "AGENT")):
             chats_by_id[key] = c
 
