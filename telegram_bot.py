@@ -911,9 +911,9 @@ def _compute_ready_reply(ch: dict[str, Any], meta: dict[str, str]) -> dict[str, 
         ready_at = dt + timedelta(hours=24)
         rule = "عادية (24 ساعة)"
     elif "econom" in svc:
-        d3 = dt.date() + timedelta(days=2)
+        d3 = dt.date() + timedelta(days=3)
         ready_at = datetime(d3.year, d3.month, d3.day, 20, 30, tzinfo=BH_TZ)
-        rule = "اقتصادية (3 أيام، جاهز 8:30 م اليوم الثالث)"
+        rule = "اقتصادية (+3 أيام من تاريخ الفاتورة، جاهز الساعة 8:30 م)"
     else:
         return {"reply": "", "note": f"نوع الخدمة ({svc}) ما أعرف مدته — تأكد من الفرع."}
     now = datetime.now(BH_TZ)
