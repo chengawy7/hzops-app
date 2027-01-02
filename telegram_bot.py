@@ -894,15 +894,71 @@ def _compute_ready_reply(ch: dict[str, Any], meta: dict[str, str]) -> dict[str, 
     return {"reply": reply, "note": note}
 
 
+_DELIVERY_CHARGE_RE = re.compile(
+    r"(سعر\s*التوصيل|رسوم\s*(?:التوصيل|الاستلام)|(?:بكم|كم)\s*التوصيل|التوصيل\s*(?:بكم|كم|مجان[اًي]?|بفلوس|عليكم)|"
+    r"delivery\s*(?:charge|fee|cost|price|extra)|extra\s*for\s*(?:pick\s*up|delivery)|"
+    r"(?:charge|fee|cost|pay)\s*(?:extra|for)?\s*(?:pick\s*up|delivery)|free\s*delivery|delivery\s*free|minimum\s*(?:charge|order))",
+    re.IGNORECASE,
+)
+_DELIVERY_EXCLUDE_RE = re.compile(
+    r"(تأخر|تاخر|تأجيل|أجل|ما\s*وصل|مشكلة|مشكله|غلط|خطأ|شكوى|delay|late|wrong|problem|issue|complaint|cancel)",
+    re.IGNORECASE,
+)
+
+
+def _detect_delivery_charge_reply(ch: dict[str, Any], quick_replies: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Deterministic auto-reply for delivery charge / pickup fee questions -> QR #33 + QR #41 (Order Link)."""
+    q = str(ch.get("latest_inbound_text") or "").strip()
+    if not q or q.startswith("["):
+        return None
+    if not _DELIVERY_CHARGE_RE.search(q) or _DELIVERY_EXCLUDE_RE.search(q):
+        return None
+    q_by_id = {str(qr.get("id")): qr for qr in (quick_replies or [])}
+    q33 = q_by_id.get("33")
+    q41 = q_by_id.get("41")
+    msgs: list[str] = []
+    labels: list[str] = []
+    if q33 and str(q33.get("body") or "").strip():
+        msgs.append(str(q33["body"]).strip())
+        labels.append("QR #33 (Delivery Charge)")
+    else:
+        msgs.append(
+            "بس بغينا نخبركم التوصيل مجاناً إذا حسابكم 5 دينار أو أكثر، وإذا أقل يكون التوصيل دينارين فقط.\n"
+            "We would like to inform you if your order is 5 BD and more you will get free delivery. If less, delivery is 2 BD only."
+        )
+        labels.append("Delivery Charge (AR/EN)")
+    if q41 and str(q41.get("body") or "").strip():
+        msgs.append(str(q41["body"]).strip())
+        labels.append("QR #41 (Order Link)")
+    else:
+        msgs.append(
+            "يمكنكم إنشاء طلب جديد من خلال الرابط:\nYou can place a new order from the link:\n"
+            "https://deliverymanagement.dilmun-erp.com/new-order"
+        )
+        labels.append("Order Link")
+    return {
+        "triage": "auto_quick_reply",
+        "summary": "العميل يسأل عن رسوم التوصيل/الاستلام.",
+        "action": "إرسال سياسة رسوم التوصيل (QR #33) + رابط الطلب (QR #41) تلقائياً.",
+        "messages": msgs,
+        "qr_labels": labels,
+        "source": "quick_reply",
+        "group_escalation_en": "",
+    }
+
+
 def _suggest_reply_for_chat(
     ch: dict[str, Any],
     quick_replies: list[dict[str, Any]],
     api_key: str,
 ) -> dict[str, Any]:
-    """Wrapper: deterministic already-paid thanks + LLM suggestion + deterministic ready-time override."""
+    """Wrapper: deterministic already-paid thanks + delivery charge + LLM suggestion + deterministic ready-time override."""
     paid_hit = _detect_already_paid_thanks(ch, quick_replies)
     if paid_hit:
         return paid_hit
+    deliv_hit = _detect_delivery_charge_reply(ch, quick_replies)
+    if deliv_hit:
+        return deliv_hit
     try:
         sug = _suggest_reply_for_chat_llm(ch, quick_replies, api_key)
     except Exception:
